@@ -63,10 +63,13 @@ type Notifier interface {
 }
 
 type Discord struct {
-	webhookURL string
-	client     *http.Client
-	maxRetries int
-	baseDelay  time.Duration
+	webhookURL     string
+	client         *http.Client
+	maxRetries     int
+	baseDelay      time.Duration
+	mentionDefault []string
+	mentionMedium  []string
+	mentionHigh    []string
 }
 
 func NewDiscord(webhookURL string, client *http.Client) *Discord {
@@ -81,14 +84,89 @@ func NewDiscord(webhookURL string, client *http.Client) *Discord {
 	}
 }
 
+func (d *Discord) SetMentions(defaultIDs, mediumIDs, highIDs []string) {
+	d.mentionDefault = sanitizeUserIDs(defaultIDs)
+	d.mentionMedium = sanitizeUserIDs(mediumIDs)
+	d.mentionHigh = sanitizeUserIDs(highIDs)
+}
+
+func ParseIDList(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	})
+	return sanitizeUserIDs(parts)
+}
+
+func sanitizeUserIDs(in []string) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		valid := true
+		for _, r := range s {
+			if r < '0' || r > '9' {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+func (d *Discord) mentionsFor(severity string) []string {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "high":
+		if len(d.mentionHigh) > 0 {
+			return d.mentionHigh
+		}
+	case "medium":
+		if len(d.mentionMedium) > 0 {
+			return d.mentionMedium
+		}
+	}
+	return d.mentionDefault
+}
+
 func (d *Discord) Name() string { return "discord" }
 
 func (d *Discord) Send(ctx context.Context, msg Message) error {
 	if d.webhookURL == "" {
 		return nil
 	}
-	payload, err := json.Marshal(map[string]string{
-		"content": msg.RenderText(DiscordMaxRunes),
+	ids := d.mentionsFor(msg.Severity)
+	prefix := ""
+	allowed := map[string]any{
+		"parse": []string{},
+	}
+	if len(ids) > 0 {
+		tags := make([]string, len(ids))
+		for i, id := range ids {
+			tags[i] = "<@" + id + ">"
+		}
+		prefix = strings.Join(tags, " ") + "\n"
+		allowed["users"] = ids
+	}
+
+	budget := DiscordMaxRunes - utf8.RuneCountInString(prefix)
+	if budget < 0 {
+		budget = 0
+	}
+	content := prefix + msg.RenderText(budget)
+
+	payload, err := json.Marshal(map[string]any{
+		"content":          content,
+		"allowed_mentions": allowed,
 	})
 	if err != nil {
 		return err

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/underlotus/rabbitpot/assets"
@@ -33,6 +34,7 @@ type ServerConfig struct {
 }
 
 func ServeHTTP(ctx context.Context, ln net.Listener, cfg ServerConfig, useTLS bool) error {
+	ln = newLimitListener(ln, 64)
 	if useTLS {
 		tlsCfg, err := generateSelfSignedTLS(cfg.Decoy.Hostname, cfg.Decoy.IP)
 		if err != nil {
@@ -399,6 +401,45 @@ func remoteIP(addr string) string {
 		return addr
 	}
 	return host
+}
+
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func newLimitListener(ln net.Listener, max int) net.Listener {
+	if max <= 0 {
+		return ln
+	}
+	return &limitListener{Listener: ln, sem: make(chan struct{}, max)}
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitListenerConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			_ = c.Close()
+		}
+	}
+}
+
+type limitListenerConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitListenerConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
 }
 
 func emitEvent(cfg ServerConfig, service, srcIP string, evType event.Type, meta map[string]string) error {

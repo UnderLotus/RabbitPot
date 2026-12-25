@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/underlotus/rabbitpot/internal/config"
@@ -26,16 +27,16 @@ type targetAction struct {
 }
 
 type bucket struct {
-	srcIP        string
-	windowStart  time.Time
-	firstEventTS time.Time
-	lastEventTS  time.Time
-	decoys       map[string]struct{}
-	actionCounts map[targetAction]int
-	typeCounts   map[event.Type]int
-	users        map[string]struct{}
-	totalEvents  int
-	escalated    bool
+	srcIP              string
+	windowStart        time.Time
+	firstEventTS       time.Time
+	lastEventTS        time.Time
+	decoys             map[string]struct{}
+	actionCounts       map[targetAction]int
+	typeCounts         map[event.Type]int
+	users              map[string]struct{}
+	totalEvents        int
+	escalated          bool
 	notified           bool
 	notifiedSeverity   string
 	pendingAfterNotify int
@@ -119,7 +120,7 @@ func (e *Engine) Ingest(ev event.Event, now time.Time) []notify.Message {
 	b, exists := e.buckets[ev.SrcIP]
 	if exists && now.Sub(b.windowStart) >= e.window {
 		if b.escalated && b.pendingAfterNotify > 0 {
-			out = append(out, formatBucketMessage(b, "summary"))
+			out = append(out, formatBucketMessage(b, "summary", e.window))
 		}
 		delete(e.buckets, ev.SrcIP)
 		exists = false
@@ -178,11 +179,11 @@ func (e *Engine) Ingest(ev event.Event, now time.Time) []notify.Message {
 			b.notified = true
 			b.notifiedSeverity = sev
 			b.pendingAfterNotify = 0
-			out = append(out, formatBucketMessage(b, "alert"))
+			out = append(out, formatBucketMessage(b, "alert", e.window))
 		} else if b.notifiedSeverity != "high" && sev == "high" {
 			b.notifiedSeverity = "high"
 			b.pendingAfterNotify = 0
-			out = append(out, formatBucketMessage(b, "escalated"))
+			out = append(out, formatBucketMessage(b, "escalated", e.window))
 		} else {
 			b.pendingAfterNotify++
 		}
@@ -198,7 +199,7 @@ func (e *Engine) Flush(now time.Time) []notify.Message {
 			continue
 		}
 		if b.escalated && b.pendingAfterNotify > 0 {
-			out = append(out, formatBucketMessage(b, "summary"))
+			out = append(out, formatBucketMessage(b, "summary", e.window))
 		}
 		delete(e.buckets, ip)
 	}
@@ -221,7 +222,7 @@ func isImmediateEvent(t event.Type) bool {
 	}
 }
 
-func formatBucketMessage(b *bucket, kind string) notify.Message {
+func formatBucketMessage(b *bucket, kind string, window time.Duration) notify.Message {
 	decoys := make([]string, 0, len(b.decoys))
 	for d := range b.decoys {
 		decoys = append(decoys, d)
@@ -239,7 +240,7 @@ func formatBucketMessage(b *bucket, kind string) notify.Message {
 			title = "🟥 Escalated | Same source attempted login"
 		}
 	case "summary":
-		title = fmt.Sprintf("📋 60s Summary | %d decoy(s), %d event(s)", len(decoys), b.totalEvents)
+		title = fmt.Sprintf("📋 %s Summary | %d decoy(s), %d event(s)", formatWindowLabel(window), len(decoys), b.totalEvents)
 	default:
 		if severity == "high" {
 			if len(decoys) >= 2 {
@@ -297,6 +298,17 @@ func formatBucketMessage(b *bucket, kind string) notify.Message {
 		EventCount: b.totalEvents,
 		Timestamp:  b.lastEventTS,
 	}
+}
+
+func formatWindowLabel(d time.Duration) string {
+	sec := int(d.Round(time.Second).Seconds())
+	if sec <= 0 {
+		sec = 60
+	}
+	if sec >= 120 && sec%60 == 0 {
+		return fmt.Sprintf("%dm", sec/60)
+	}
+	return fmt.Sprintf("%ds", sec)
 }
 
 func formatTimeWithOffset(t time.Time) string {
@@ -383,11 +395,74 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 	engine := NewEngine(opts.Window, opts.Allowlist)
 
+	// Bounded async delivery queue keeps slow webhooks from stalling log polling.
+	// state.json is only persisted once all queued notifications succeed.
+	const maxQueue = 64
+	type delivery struct {
+		msg notify.Message
+	}
+	queue := make(chan delivery, maxQueue)
+	var (
+		stateMu        sync.Mutex
+		inFlight       int
+		hasUnsaved     bool
+		deliveryFailed bool
+		wg             sync.WaitGroup
+	)
+	saveIfClean := func() {
+		stateMu.Lock()
+		canSave := hasUnsaved && inFlight == 0 && !deliveryFailed
+		if canSave {
+			hasUnsaved = false
+		}
+		stateMu.Unlock()
+		if canSave {
+			if err := tailer.SaveState(); err != nil {
+				logger.Printf("state save error: %v", err)
+			}
+		}
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for item := range queue {
+			sendOK := true
+			if opts.Notifier != nil {
+				sendCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := opts.Notifier.Send(sendCtx, item.msg)
+				cancel()
+				if err != nil {
+					sendOK = false
+					logger.Printf("notify error: %v", err)
+				}
+			} else {
+				logger.Printf("%s | %s", item.msg.Title, strings.ReplaceAll(item.msg.Body, "\n", " | "))
+			}
+
+			stateMu.Lock()
+			inFlight--
+			if !sendOK {
+				if !deliveryFailed {
+					logger.Printf("holding state cursor until restart to avoid losing failed alert")
+				}
+				deliveryFailed = true
+			}
+			stateMu.Unlock()
+			saveIfClean()
+		}
+	}()
+
 	processOnce := func() {
 		now := time.Now().UTC()
-		evs, err := tailer.Poll()
+		evs, changed, err := tailer.PollNoSave()
 		if err != nil {
 			logger.Printf("tail error: %v", err)
+		}
+		if changed {
+			stateMu.Lock()
+			hasUnsaved = true
+			stateMu.Unlock()
 		}
 		var msgs []notify.Message
 		for _, ev := range evs {
@@ -395,14 +470,20 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 		msgs = append(msgs, engine.Flush(now)...)
 		for _, msg := range msgs {
-			if opts.Notifier != nil {
-				if err := opts.Notifier.Send(ctx, msg); err != nil {
-					logger.Printf("notify error: %v", err)
-				}
-			} else {
-				logger.Printf("%s | %s", msg.Title, strings.ReplaceAll(msg.Body, "\n", " | "))
+			stateMu.Lock()
+			inFlight++
+			stateMu.Unlock()
+			select {
+			case queue <- delivery{msg: msg}:
+			default:
+				stateMu.Lock()
+				inFlight--
+				deliveryFailed = true
+				stateMu.Unlock()
+				logger.Printf("notify queue full (cap=%d); alert dropped from memory and state held for replay", maxQueue)
 			}
 		}
+		saveIfClean()
 	}
 
 	processOnce()
@@ -412,7 +493,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = tailer.SaveState()
+			close(queue)
+			wg.Wait()
+			saveIfClean()
 			return nil
 		case <-ticker.C:
 			processOnce()

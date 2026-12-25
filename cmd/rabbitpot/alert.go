@@ -52,7 +52,13 @@ func runAlert(args []string) error {
 
 	var targets []notify.Notifier
 	if url := os.Getenv("DISCORD_WEBHOOK_URL"); url != "" {
-		targets = append(targets, notify.NewDiscord(url, nil))
+		dc := notify.NewDiscord(url, nil)
+		dc.SetMentions(
+			notify.ParseIDList(os.Getenv("DISCORD_MENTION_USER_IDS")),
+			notify.ParseIDList(os.Getenv("DISCORD_MENTION_MEDIUM_USER_IDS")),
+			notify.ParseIDList(os.Getenv("DISCORD_MENTION_HIGH_USER_IDS")),
+		)
+		targets = append(targets, dc)
 	}
 	if token, chatID := os.Getenv("TELEGRAM_BOT_TOKEN"), os.Getenv("TELEGRAM_CHAT_ID"); token != "" && chatID != "" {
 		targets = append(targets, notify.NewTelegram(token, chatID, nil))

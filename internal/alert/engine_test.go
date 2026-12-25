@@ -161,3 +161,20 @@ func TestFormatTimeWithOffset(t *testing.T) {
 		t.Fatalf("got %q, want %q", gotUTC, "2026-12-25 00:47:18 (UTC+0)")
 	}
 }
+
+func TestCustomWindowSummaryLabel(t *testing.T) {
+	eng := NewEngine(2*time.Minute, nil)
+	t0 := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+
+	_ = eng.Ingest(event.Event{
+		TS: t0, DecoyID: "ds-backup", SrcIP: "192.168.1.9", Service: "ssh", EventType: event.TypeAuthAttempt,
+	}, t0)
+	_ = eng.Ingest(event.Event{
+		TS: t0.Add(10 * time.Second), DecoyID: "ds-backup", SrcIP: "192.168.1.9", Service: "http", EventType: event.TypeHTTPRequest,
+	}, t0.Add(10*time.Second))
+
+	summary := eng.Flush(t0.Add(121 * time.Second))
+	if len(summary) != 1 || !strings.Contains(summary[0].Title, "2m Summary") {
+		t.Fatalf("expected 2m Summary title, got %+v", summary)
+	}
+}

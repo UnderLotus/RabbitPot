@@ -26,14 +26,14 @@ func (s *stringList) Set(v string) error {
 func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	var (
-		subnet   string
-		pool     string
-		excludes stringList
-		count    int
-		preset   string
-		nasMode  string
-		parent   string
-		gateway  string
+		subnet      string
+		pool        string
+		excludes    stringList
+		count       int
+		preset      string
+		nasMode     string
+		parent      string
+		gateway     string
 		seed        int64
 		scanFlag    bool
 		scanCache   string

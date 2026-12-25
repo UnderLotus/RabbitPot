@@ -85,6 +85,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o rabbitpot ./cmd/rabbitpot
 ```bash
 cp .env.example .env
 # Set DISCORD_WEBHOOK_URL and/or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+# Optional: DISCORD_MENTION_USER_IDS (default for both), DISCORD_MENTION_MEDIUM_USER_IDS (🟨), DISCORD_MENTION_HIGH_USER_IDS (🟥)
 docker compose up -d
 ```
 

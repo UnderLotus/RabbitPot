@@ -44,9 +44,19 @@ func NewTailer(logDir, statePath string) (*Tailer, error) {
 }
 
 func (t *Tailer) Poll() ([]Event, error) {
+	events, changed, err := t.PollNoSave()
+	if changed && t.statePath != "" {
+		if serr := t.SaveState(); serr != nil {
+			return events, serr
+		}
+	}
+	return events, err
+}
+
+func (t *Tailer) PollNoSave() ([]Event, bool, error) {
 	files, err := t.discoverFiles()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	var events []Event
@@ -58,7 +68,7 @@ func (t *Tailer) Poll() ([]Event, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return events, err
+			return events, changed, err
 		}
 		inode := fileInode(info)
 		cur, exists := t.state.Files[path]
@@ -86,7 +96,7 @@ func (t *Tailer) Poll() ([]Event, error) {
 		if info.Size() > cur.Offset {
 			evs, nextOffset, err := readEventsFrom(path, cur.Offset)
 			if err != nil {
-				return events, err
+				return events, changed, err
 			}
 			events = append(events, evs...)
 			if nextOffset != cur.Offset {
@@ -99,12 +109,7 @@ func (t *Tailer) Poll() ([]Event, error) {
 		t.state.Files[path] = cur
 	}
 
-	if changed && t.statePath != "" {
-		if err := t.SaveState(); err != nil {
-			return events, err
-		}
-	}
-	return events, nil
+	return events, changed, nil
 }
 
 func (t *Tailer) SaveState() error {
