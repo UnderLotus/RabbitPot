@@ -9,3 +9,5 @@ rabbitpot
 rabbitpot-*
 scripts/
 *.md
+assets/*.png
+LICENSE

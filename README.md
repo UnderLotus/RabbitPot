@@ -1,6 +1,13 @@
-# RabbitPot (兔罐)
+<h1 align="center">
+    <img width="120" height="120" src="assets/rabbitpot_icon.png" alt="RabbitPot"><br>
+    RabbitPot (兔罐)
+</h1>
 
-[English](README.md) | [繁體中文](README_TW.md)
+<p align="center">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
+    <br>
+    <b>English</b> | <a href="README_TW.md">繁體中文</a>
+</p>
 
 Go-based passive multi-decoy LAN honeypot for Linux hosts, VMs, and home NAS boxes.
 
@@ -118,3 +125,7 @@ go build ./...
 ```
 
 See [DESIGN.md](DESIGN.md) for architecture details.
+
+## License
+
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`).

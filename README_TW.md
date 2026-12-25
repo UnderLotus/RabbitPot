@@ -1,6 +1,13 @@
-# 兔罐（RabbitPot）
+<h1 align="center">
+    <img width="120" height="120" src="assets/rabbitpot_icon.png" alt="RabbitPot"><br>
+    兔罐（RabbitPot）
+</h1>
 
-[English](README.md) | [繁體中文](README_TW.md)
+<p align="center">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
+    <br>
+    <a href="README.md">English</a> | <b>繁體中文</b>
+</p>
 
 用 Go 寫的被動式多誘餌內網蜜罐，適用於一般 Linux 主機、VM 或家用 NAS。
 
@@ -118,3 +125,7 @@ go build ./...
 ```
 
 設計細節見 [DESIGN.md](DESIGN.md)。
+
+## 授權
+
+採用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 授權（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。
