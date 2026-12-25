@@ -8,7 +8,7 @@ import (
 	"github.com/underlotus/rabbitpot/internal/config"
 )
 
-const DefaultImage = "rabbitpot:latest"
+const DefaultImage = "ghcr.io/underlotus/rabbitpot:latest"
 
 func RenderCompose(cfg *config.Config, image string) string {
 	if strings.TrimSpace(image) == "" {

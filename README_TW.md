@@ -66,9 +66,15 @@ go run ./cmd/rabbitpot init \
 go run ./cmd/rabbitpot render --config decoys.yaml --out .
 ```
 
-### 2. 衝突檢查並建置
+### 2. 拉取映像檔（或衝突檢查並本地建置）
 
-若 `decoys.yaml` 已存在，`./scripts/build.sh` 會重掃一次內網（`rabbitpot check --fix`）、刷新 30 分鐘快取、只重骰衝突的 IP/MAC，再跑 `docker build`：
+產出的 `docker-compose.yml` 預設使用多架構映像檔（`ghcr.io/underlotus/rabbitpot:latest`，支援 `linux/amd64` + `linux/arm64`）：
+
+```bash
+docker compose pull
+```
+
+若想先重掃一次內網檢查 IP/MAC 衝突（`rabbitpot check --fix`、刷新 30 分鐘快取、只重骰衝突項目）並改為本地建置：
 
 ```bash
 ./scripts/build.sh

@@ -66,9 +66,15 @@ After manual edits to `decoys.yaml`:
 go run ./cmd/rabbitpot render --config decoys.yaml --out .
 ```
 
-### 2. Check conflicts & build
+### 2. Pull image (or check conflicts & build locally)
 
-If `decoys.yaml` exists, `./scripts/build.sh` runs a live scan (`rabbitpot check --fix`), refreshes the 30m cache, re-rolls only colliding IP/MAC values, and runs `docker build`:
+By default, `docker-compose.yml` uses the prebuilt multi-arch image (`ghcr.io/underlotus/rabbitpot:latest`, `linux/amd64` + `linux/arm64`):
+
+```bash
+docker compose pull
+```
+
+To run a fresh live LAN conflict check (`rabbitpot check --fix`), refresh the 30m cache, re-roll only colliding IP/MAC values, and build locally instead:
 
 ```bash
 ./scripts/build.sh

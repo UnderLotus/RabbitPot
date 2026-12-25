@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${OUT_DIR:-${ROOT_DIR}}"
 CONFIG_PATH="${CONFIG_PATH:-${OUT_DIR}/decoys.yaml}"
-IMAGE="${IMAGE:-rabbitpot:latest}"
+IMAGE="${IMAGE:-ghcr.io/underlotus/rabbitpot:latest}"
 
 if [[ -x "${ROOT_DIR}/rabbitpot" ]]; then
   BIN=("${ROOT_DIR}/rabbitpot")
