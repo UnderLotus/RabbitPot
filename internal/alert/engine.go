@@ -2,12 +2,14 @@ package alert
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/underlotus/rabbitpot/internal/config"
@@ -380,6 +382,76 @@ type RunOptions struct {
 	Logger       *log.Logger
 }
 
+type pendingItem struct {
+	ID          uint64         `json:"id"`
+	Msg         notify.Message `json:"msg"`
+	Attempts    int            `json:"attempts"`
+	NextAttempt time.Time      `json:"next_attempt"`
+}
+
+func retryBackoff(attempts int) time.Duration {
+	switch {
+	case attempts <= 1:
+		return 5 * time.Second
+	case attempts == 2:
+		return 15 * time.Second
+	case attempts == 3:
+		return 60 * time.Second
+	default:
+		return 5 * time.Minute
+	}
+}
+
+func pendingFilePath(statePath string) string {
+	if statePath == "" {
+		return ""
+	}
+	return statePath + ".pending.json"
+}
+
+func loadPending(path string) []pendingItem {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var items []pendingItem
+	if err := json.Unmarshal(data, &items); err != nil {
+		return nil
+	}
+	return items
+}
+
+func savePending(path string, items []pendingItem) error {
+	if path == "" {
+		return nil
+	}
+	if len(items) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(items, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func Run(ctx context.Context, opts RunOptions) error {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = time.Second
@@ -395,63 +467,99 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 	engine := NewEngine(opts.Window, opts.Allowlist)
 
-	// Bounded async delivery queue keeps slow webhooks from stalling log polling.
-	// state.json is only persisted once all queued notifications succeed.
-	const maxQueue = 64
-	type delivery struct {
-		msg notify.Message
-	}
-	queue := make(chan delivery, maxQueue)
-	var (
-		stateMu        sync.Mutex
-		inFlight       int
-		hasUnsaved     bool
-		deliveryFailed bool
-		wg             sync.WaitGroup
-	)
-	saveIfClean := func() {
-		stateMu.Lock()
-		canSave := hasUnsaved && inFlight == 0 && !deliveryFailed
-		if canSave {
-			hasUnsaved = false
-		}
-		stateMu.Unlock()
-		if canSave {
-			if err := tailer.SaveState(); err != nil {
-				logger.Printf("state save error: %v", err)
-			}
+	// The main loop exclusively owns tailer, engine, and pending.
+	// The sender goroutine only receives one message at a time and reports its outcome.
+	const maxPending = 64
+	pendingPath := pendingFilePath(opts.StatePath)
+	pending := loadPending(pendingPath)
+	var nextID uint64 = 1
+	for i := range pending {
+		if pending[i].ID >= nextID {
+			nextID = pending[i].ID + 1
 		}
 	}
 
-	wg.Add(1)
+	type sendJob struct {
+		id  uint64
+		msg notify.Message
+	}
+	type sendResult struct {
+		id uint64
+		ok bool
+	}
+	jobCh := make(chan sendJob, 1)
+	resCh := make(chan sendResult, 1)
+	workerDone := make(chan struct{})
+
 	go func() {
-		defer wg.Done()
-		for item := range queue {
-			sendOK := true
+		defer close(workerDone)
+		for job := range jobCh {
+			ok := true
 			if opts.Notifier != nil {
 				sendCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				err := opts.Notifier.Send(sendCtx, item.msg)
+				err := opts.Notifier.Send(sendCtx, job.msg)
 				cancel()
 				if err != nil {
-					sendOK = false
+					ok = false
 					logger.Printf("notify error: %v", err)
 				}
 			} else {
-				logger.Printf("%s | %s", item.msg.Title, strings.ReplaceAll(item.msg.Body, "\n", " | "))
+				logger.Printf("%s | %s", job.msg.Title, strings.ReplaceAll(job.msg.Body, "\n", " | "))
 			}
-
-			stateMu.Lock()
-			inFlight--
-			if !sendOK {
-				if !deliveryFailed {
-					logger.Printf("holding state cursor until restart to avoid losing failed alert")
-				}
-				deliveryFailed = true
-			}
-			stateMu.Unlock()
-			saveIfClean()
+			resCh <- sendResult{id: job.id, ok: ok}
 		}
 	}()
+
+	inFlight := false
+	pendingDirty := false
+
+	enqueue := func(msg notify.Message) {
+		if len(pending) >= maxPending {
+			pending = pending[1:]
+			logger.Printf("pending queue full (cap=%d); dropped oldest unsent alert", maxPending)
+		}
+		pending = append(pending, pendingItem{
+			ID:  nextID,
+			Msg: msg,
+		})
+		nextID++
+		pendingDirty = true
+	}
+
+	dispatchNext := func(now time.Time) {
+		if inFlight || len(pending) == 0 {
+			return
+		}
+		head := pending[0]
+		if !head.NextAttempt.IsZero() && now.Before(head.NextAttempt) {
+			return
+		}
+		jobCh <- sendJob{id: head.ID, msg: head.Msg}
+		inFlight = true
+	}
+
+	handleResult := func(res sendResult) {
+		inFlight = false
+		if len(pending) > 0 && pending[0].ID == res.id {
+			if res.ok {
+				pending = pending[1:]
+			} else {
+				pending[0].Attempts++
+				wait := retryBackoff(pending[0].Attempts)
+				pending[0].NextAttempt = time.Now().UTC().Add(wait)
+				logger.Printf("alert queued for retry (attempt=%d next_in=%s pending=%d)",
+					pending[0].Attempts, wait, len(pending))
+			}
+			pendingDirty = true
+		}
+		if pendingDirty {
+			if err := savePending(pendingPath, pending); err != nil {
+				logger.Printf("pending save error: %v", err)
+			} else {
+				pendingDirty = false
+			}
+		}
+	}
 
 	processOnce := func() {
 		now := time.Now().UTC()
@@ -459,31 +567,36 @@ func Run(ctx context.Context, opts RunOptions) error {
 		if err != nil {
 			logger.Printf("tail error: %v", err)
 		}
-		if changed {
-			stateMu.Lock()
-			hasUnsaved = true
-			stateMu.Unlock()
+		if len(evs) > 1 {
+			sort.SliceStable(evs, func(i, j int) bool {
+				return evs[i].TS.Before(evs[j].TS)
+			})
 		}
 		var msgs []notify.Message
 		for _, ev := range evs {
-			msgs = append(msgs, engine.Ingest(ev, now)...)
+			evTime := ev.TS
+			if evTime.IsZero() || evTime.After(now.Add(5*time.Minute)) {
+				evTime = now
+			}
+			msgs = append(msgs, engine.Ingest(ev, evTime)...)
 		}
 		msgs = append(msgs, engine.Flush(now)...)
 		for _, msg := range msgs {
-			stateMu.Lock()
-			inFlight++
-			stateMu.Unlock()
-			select {
-			case queue <- delivery{msg: msg}:
-			default:
-				stateMu.Lock()
-				inFlight--
-				deliveryFailed = true
-				stateMu.Unlock()
-				logger.Printf("notify queue full (cap=%d); alert dropped from memory and state held for replay", maxQueue)
+			enqueue(msg)
+		}
+		if pendingDirty {
+			if err := savePending(pendingPath, pending); err != nil {
+				logger.Printf("pending save error: %v", err)
+			} else {
+				pendingDirty = false
 			}
 		}
-		saveIfClean()
+		if changed {
+			if err := tailer.SaveState(); err != nil {
+				logger.Printf("state save error: %v", err)
+			}
+		}
+		dispatchNext(now)
 	}
 
 	processOnce()
@@ -492,13 +605,22 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 	for {
 		select {
-		case <-ctx.Done():
-			close(queue)
-			wg.Wait()
-			saveIfClean()
-			return nil
+		case res := <-resCh:
+			handleResult(res)
+			dispatchNext(time.Now().UTC())
 		case <-ticker.C:
 			processOnce()
+		case <-ctx.Done():
+			close(jobCh)
+			if inFlight {
+				handleResult(<-resCh)
+			}
+			<-workerDone
+			if pendingDirty {
+				_ = savePending(pendingPath, pending)
+			}
+			_ = tailer.SaveState()
+			return nil
 		}
 	}
 }

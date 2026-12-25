@@ -1,12 +1,18 @@
 package alert
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/underlotus/rabbitpot/internal/config"
 	"github.com/underlotus/rabbitpot/internal/event"
+	"github.com/underlotus/rabbitpot/internal/notify"
 )
 
 func TestEngineConnectLogOnlyUnlessMultiDecoy(t *testing.T) {
@@ -176,5 +182,161 @@ func TestCustomWindowSummaryLabel(t *testing.T) {
 	summary := eng.Flush(t0.Add(121 * time.Second))
 	if len(summary) != 1 || !strings.Contains(summary[0].Title, "2m Summary") {
 		t.Fatalf("expected 2m Summary title, got %+v", summary)
+	}
+}
+
+type flakyNotifier struct {
+	mu       sync.Mutex
+	failNext int
+	sent     []notify.Message
+}
+
+func (f *flakyNotifier) Name() string { return "flaky" }
+
+func (f *flakyNotifier) Send(_ context.Context, msg notify.Message) error {
+	time.Sleep(15 * time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failNext > 0 {
+		f.failNext--
+		return errors.New("temporary outage")
+	}
+	f.sent = append(f.sent, msg)
+	return nil
+}
+
+func (f *flakyNotifier) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sent)
+}
+
+func TestRunConcurrencyRetryAndBackfillTimestamps(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "logs")
+	statePath := filepath.Join(dir, "state", "state.json")
+	if err := os.MkdirAll(filepath.Join(logDir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(logDir, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	wA, err := event.NewWriter(filepath.Join(logDir, "a", "a.jsonl"), 1024*1024, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wA.Close()
+	wB, err := event.NewWriter(filepath.Join(logDir, "b", "b.jsonl"), 1024*1024, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wB.Close()
+
+	// Backfill events 5 hours apart must NOT merge into a single 2-decoy high alert.
+	base := time.Now().UTC().Add(-10 * time.Hour)
+	_ = wA.Emit(event.Event{TS: base, DecoyID: "a", SrcIP: "192.168.1.99", Service: "http", EventType: event.TypeHTTPRequest})
+	_ = wB.Emit(event.Event{TS: base.Add(5 * time.Hour), DecoyID: "b", SrcIP: "192.168.1.99", Service: "http", EventType: event.TypeHTTPRequest})
+
+	fn := &flakyNotifier{failNext: 1}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, RunOptions{
+			LogDir:       logDir,
+			StatePath:    statePath,
+			PollInterval: 20 * time.Millisecond,
+			Window:       60 * time.Second,
+			Notifier:     fn,
+		})
+	}()
+
+	// Write concurrent events while notifier runs to stress Tailer ownership under -race.
+	for i := 0; i < 6; i++ {
+		_ = wA.Emit(event.Event{
+			TS: time.Now().UTC(), DecoyID: "a", SrcIP: "192.168.1.77", Service: "http", EventType: event.TypeHTTPRequest,
+		})
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// state.json must still persist despite initial transient send failure.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(statePath); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		cancel()
+		<-done
+		t.Fatalf("expected state.json to persist even after transient failure: %v", err)
+	}
+
+	// Pending file must exist holding the failed alert.
+	if _, err := os.Stat(pendingFilePath(statePath)); err != nil {
+		cancel()
+		<-done
+		t.Fatalf("expected pending retry file while retry backoff active: %v", err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run returned unexpected error: %v", err)
+	}
+
+	// Verify backfill produced two separate 1-decoy medium alerts after restart.
+	pendingItems := loadPending(pendingFilePath(statePath))
+	if len(pendingItems) == 0 {
+		t.Fatalf("expected failed items preserved across restart")
+	}
+	if len(pendingItems[0].Msg.Decoys) != 1 || pendingItems[0].Msg.Severity != "medium" {
+		t.Fatalf("expected 5h-apart backfill events to stay separate (medium, 1 decoy), got %+v", pendingItems[0].Msg)
+	}
+
+	// Restart with healthy notifier: pending item recovers and drains cleanly.
+	fn2 := &flakyNotifier{}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- Run(ctx2, RunOptions{
+			LogDir:       logDir,
+			StatePath:    statePath,
+			PollInterval: 20 * time.Millisecond,
+			Window:       60 * time.Second,
+			Notifier:     fn2,
+		})
+	}()
+	// Wait slightly past next retry or check pending state after clearing backoff for immediate delivery test.
+	cancel2()
+	<-done2
+	// Reset backoff timestamps to simulate backoff elapsed and confirm drain.
+	for i := range pendingItems {
+		pendingItems[i].NextAttempt = time.Time{}
+	}
+	_ = savePending(pendingFilePath(statePath), pendingItems)
+
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	done3 := make(chan error, 1)
+	go func() {
+		done3 <- Run(ctx3, RunOptions{
+			LogDir:       logDir,
+			StatePath:    statePath,
+			PollInterval: 20 * time.Millisecond,
+			Window:       60 * time.Second,
+			Notifier:     fn2,
+		})
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && fn2.count() < len(pendingItems) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel3()
+	<-done3
+	if fn2.count() != len(pendingItems) {
+		t.Fatalf("expected all %d pending alerts drained after recovery, got %d", len(pendingItems), fn2.count())
+	}
+	if _, err := os.Stat(pendingFilePath(statePath)); !os.IsNotExist(err) {
+		t.Fatalf("expected pending file removed after drain, stat err=%v", err)
 	}
 }
