@@ -1,0 +1,14 @@
+# Local runtime & generated config
+.env
+decoys.yaml
+docker-compose.yml
+.rabbitpot-scan-cache.json
+logs/
+state/
+
+# Built binaries
+/rabbitpot
+/rabbitpot-*
+
+# OS
+.DS_Store

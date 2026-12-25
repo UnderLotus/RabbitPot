@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:Roboto,Arial,sans-serif;background:#121212;color:#e8eaed;padding:24px}
+.cast-card{width:100%;max-width:420px;background:#1e1e1e;border:1px solid #303134;border-radius:10px;padding:28px}
+.cast-card h1{margin:0 0 6px;font-size:20px;font-weight:500}
+.cast-card p{margin:6px 0;font-size:13px;color:#9aa0a6}
+.cast-grid{margin-top:18px;border-top:1px solid #303134;padding-top:14px;display:grid;grid-template-columns:1fr auto;gap:8px;font-size:12px}
+.cast-grid span:nth-child(odd){color:#9aa0a6}
+.cast-grid span:nth-child(even){color:#e8eaed;font-family:monospace}
+.cast-pill{display:inline-block;margin-top:16px;padding:4px 10px;border-radius:999px;background:#137333;color:#e6f4ea;font-size:11px;font-weight:500}
+</style>
+</head>
+<body>
+<main class="cast-card">
+  <h1>{{.Hostname}}</h1>
+  <p>Google Cast Device</p>
+  <div class="cast-grid">
+    <span>System</span><span>{{.Firmware}}</span>
+    <span>Cast Revision</span><span>1.62.372822</span>
+    <span>Endpoint</span><span>/setup/eureka_info</span>
+  </div>
+  <span class="cast-pill">Connected</span>
+</main>
+</body>
+</html>

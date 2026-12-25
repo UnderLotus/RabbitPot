@@ -1,0 +1,11 @@
+.git
+.env
+.rabbitpot-scan-cache.json
+decoys.yaml
+docker-compose.yml
+logs/
+state/
+rabbitpot
+rabbitpot-*
+scripts/
+*.md

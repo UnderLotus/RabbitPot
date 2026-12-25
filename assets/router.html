@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#e9eef5;color:#1f2937;font-family:Verdana,Geneva,Tahoma,sans-serif;display:flex;flex-direction:column}
+.rt-top{background:#1d4ed8;color:#fff;padding:12px 24px;display:flex;align-items:center;justify-content:space-between;font-size:13px;box-shadow:0 2px 6px rgba(0,0,0,.15)}
+.rt-top strong{font-size:15px}
+.rt-main{flex:1;display:flex;align-items:center;justify-content:center;padding:30px 16px}
+.rt-box{width:100%;max-width:460px;background:#fff;border:1px solid #cbd5e1;border-radius:4px;overflow:hidden;box-shadow:0 10px 26px rgba(15,23,42,.1)}
+.rt-box-h{background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:16px 24px}
+.rt-box-h h1{margin:0;font-size:17px;color:#0f172a}
+.rt-box-h p{margin:4px 0 0;font-size:12px;color:#64748b}
+.rt-box-b{padding:24px}
+.rt-err{margin-bottom:14px;padding:9px 12px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;border-radius:3px}
+.rt-line{display:grid;grid-template-columns:120px 1fr;gap:10px;align-items:center;margin-bottom:14px}
+.rt-line label{font-size:12px;color:#334155;font-weight:700}
+.rt-line input{width:100%;padding:8px 10px;border:1px solid #94a3b8;border-radius:3px;font-size:13px}
+.rt-line input:focus{outline:none;border-color:#1d4ed8}
+.rt-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+.rt-btn{padding:8px 22px;border:0;border-radius:3px;background:#1d4ed8;color:#fff;font-size:13px;font-weight:700;cursor:pointer}
+.rt-btn:hover{background:#1e40af}
+.rt-info{background:#f1f5f9;border-top:1px solid #e2e8f0;padding:12px 24px;font-size:11px;color:#475569;display:flex;justify-content:space-between}
+.rt-foot{padding:10px 24px;font-size:11px;color:#64748b;text-align:center}
+@media(max-width:480px){.rt-line{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="rt-top">
+  <strong>{{.Hostname}}</strong>
+  <span>Wireless AP / Router Setup</span>
+</header>
+<main class="rt-main">
+  <section class="rt-box">
+    <div class="rt-box-h">
+      <h1>Administrator Login</h1>
+      <p>Sign in with your router management credentials to view wireless and LAN settings.</p>
+    </div>
+    <div class="rt-box-b">
+      {{if .Error}}<div class="rt-err">{{.Error}}</div>{{end}}
+      <form method="POST" action="{{.Action}}">
+        <div class="rt-line">
+          <label for="rt-u">Username</label>
+          <input id="rt-u" name="username" type="text" required autofocus>
+        </div>
+        <div class="rt-line">
+          <label for="rt-p">Password</label>
+          <input id="rt-p" name="password" type="password" required>
+        </div>
+        <div class="rt-actions">
+          <button class="rt-btn" type="submit">Sign In</button>
+        </div>
+      </form>
+    </div>
+    <div class="rt-info">
+      <span>Firmware: {{.Firmware}}</span>
+      <span>Mode: Access Point</span>
+    </div>
+  </section>
+</main>
+<footer class="rt-foot">Wireless Management Utility &middot; Local Network Only</footer>
+</body>
+</html>

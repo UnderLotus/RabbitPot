@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#f4f5f7;color:#1f2328;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Noto Sans,Helvetica,Arial,sans-serif;display:flex;flex-direction:column}
+.sys-head{background:#24292f;color:#f0f6fc;padding:12px 24px;display:flex;justify-content:space-between;align-items:center;font-size:13px}
+.sys-head code{color:#9ecbff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.sys-body{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
+.sys-card{width:100%;max-width:420px;background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:28px;box-shadow:0 3px 12px rgba(31,35,40,.08)}
+.sys-card h1{margin:0 0 6px;font-size:20px;font-weight:600}
+.sys-sub{margin:0 0 20px;font-size:13px;color:#57606a}
+.sys-err{margin-bottom:14px;padding:9px 12px;border:1px solid #ff818266;background:#ffebe9;color:#cf222e;border-radius:6px;font-size:13px}
+.sys-in{margin-bottom:14px}
+.sys-in label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+.sys-in input{width:100%;padding:8px 12px;border:1px solid #d0d7de;border-radius:6px;font-size:14px;background:#f6f8fa}
+.sys-in input:focus{outline:none;border-color:#0969da;background:#fff;box-shadow:0 0 0 3px rgba(9,105,218,.15)}
+.sys-btn{width:100%;padding:9px 14px;border:1px solid rgba(27,31,36,.15);border-radius:6px;background:#24292f;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+.sys-meta{margin-top:20px;padding-top:14px;border-top:1px solid #eaeef2;font-size:12px;color:#6e7781;display:flex;justify-content:space-between;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.sys-foot{padding:12px 24px;font-size:11px;color:#6e7781;text-align:center;border-top:1px solid #d8dee4;background:#fff}
+</style>
+</head>
+<body>
+<header class="sys-head">
+  <span>Host Management &mdash; <code>{{.Hostname}}</code></span>
+  <span>{{.Firmware}}</span>
+</header>
+<main class="sys-body">
+  <section class="sys-card">
+    <h1>Log in to {{.Hostname}}</h1>
+    <p class="sys-sub">Use your system account to access the web console.</p>
+    {{if .Error}}<div class="sys-err">{{.Error}}</div>{{end}}
+    <form method="POST" action="{{.Action}}">
+      <div class="sys-in">
+        <label for="u">User name</label>
+        <input id="u" name="username" type="text" autocomplete="username" required autofocus>
+      </div>
+      <div class="sys-in">
+        <label for="p">Password</label>
+        <input id="p" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <button class="sys-btn" type="submit">Log in</button>
+    </form>
+    <div class="sys-meta">
+      <span>PAM Auth</span>
+      <span>Session TLS/HTTP</span>
+    </div>
+  </section>
+</main>
+<footer class="sys-foot">Internal host administration portal &middot; Unauthorized access prohibited</footer>
+</body>
+</html>

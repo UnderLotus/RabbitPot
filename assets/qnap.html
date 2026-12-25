@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>{{.Title}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font-family:"Segoe UI",Roboto,Oxygen,Ubuntu,sans-serif;background:#0f1720;color:#e5eef7;display:grid;grid-template-rows:56px 1fr 40px}
+.qts-nav{display:flex;align-items:center;justify-content:space-between;padding:0 28px;background:#13202e;border-bottom:1px solid #223447}
+.qts-brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;letter-spacing:.4px}
+.qts-pill{padding:2px 8px;border-radius:999px;background:#0ea5e9;color:#062030;font-size:11px;font-weight:700}
+.qts-status{display:flex;gap:16px;font-size:12px;color:#8aa2ba}
+.qts-main{display:flex;align-items:center;justify-content:center;padding:28px 16px;background:linear-gradient(145deg,#0d1b2a 0%,#152b3f 48%,#0a1622 100%)}
+.qts-shell{width:100%;max-width:440px;background:#172636;border:1px solid #263d54;border-radius:10px;padding:34px 32px;box-shadow:0 24px 55px rgba(0,0,0,.5)}
+.qts-shell h1{margin:0 0 6px;font-size:23px;font-weight:600;color:#f4f8fc}
+.qts-desc{margin:0 0 24px;font-size:13px;color:#93abbf}
+.qts-alert{margin-bottom:16px;padding:10px 12px;border-radius:6px;background:rgba(239,68,68,.15);border:1px solid rgba(248,113,113,.38);color:#fecaca;font-size:13px}
+.qts-grp{margin-bottom:15px}
+.qts-grp label{display:block;font-size:12px;color:#b7cadb;margin-bottom:6px}
+.qts-grp input{width:100%;padding:11px 12px;border:1px solid #304963;border-radius:6px;background:#0e1924;color:#f1f5f9;font-size:14px}
+.qts-grp input:focus{outline:none;border-color:#38bdf8}
+.qts-opts{display:flex;align-items:center;justify-content:space-between;margin:8px 0 20px;font-size:12px;color:#8ea5ba}
+.qts-opts select{background:#0e1924;color:#d6e4f0;border:1px solid #304963;border-radius:4px;padding:4px 8px;font-size:12px}
+.qts-submit{width:100%;padding:11px;border:0;border-radius:6px;background:linear-gradient(90deg,#0284c7,#0ea5e9);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+.qts-submit:hover{filter:brightness(1.08)}
+.qts-footbar{margin-top:24px;padding-top:14px;border-top:1px solid #22374c;display:flex;justify-content:space-between;font-size:11px;color:#738ea6}
+.qts-btm{display:flex;align-items:center;justify-content:space-between;padding:0 28px;background:#0b141d;border-top:1px solid #1d2d3d;font-size:11px;color:#657e96}
+.qts-svc-list{margin-top:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center;font-size:11px;color:#8ba4ba}
+.qts-svc{padding:8px 6px;border-radius:6px;background:#101c28;border:1px solid #22364a}
+</style>
+</head>
+<body>
+<nav class="qts-nav">
+  <div class="qts-brand"><span class="qts-pill">QTS</span><span>{{.Hostname}}</span></div>
+  <div class="qts-status"><span>Storage Ready</span><span>HTTPS / Web</span></div>
+</nav>
+<main class="qts-main">
+  <section class="qts-shell">
+    <h1>{{.Hostname}}</h1>
+    <p class="qts-desc">Turbo NAS web administration interface</p>
+    {{if .Error}}<div class="qts-alert">{{.Error}}</div>{{end}}
+    <form method="POST" action="{{.Action}}">
+      <div class="qts-grp">
+        <label for="qts-user">Username</label>
+        <input id="qts-user" name="user" type="text" autocomplete="username" placeholder="Enter username" required autofocus>
+      </div>
+      <div class="qts-grp">
+        <label for="qts-pwd">Password</label>
+        <input id="qts-pwd" name="pwd" type="password" autocomplete="current-password" placeholder="Enter password" required>
+      </div>
+      <div class="qts-opts">
+        <label><input type="checkbox" name="remme" value="1"> Remember me</label>
+        <select aria-label="Language" name="lang">
+          <option value="eng">English</option>
+          <option value="twn">繁體中文</option>
+          <option value="jpn">日本語</option>
+        </select>
+      </div>
+      <button class="qts-submit" type="submit">Login</button>
+    </form>
+    <div class="qts-svc-list">
+      <div class="qts-svc">File Station</div>
+      <div class="qts-svc">Hybrid Backup</div>
+      <div class="qts-svc">Storage Manager</div>
+    </div>
+    <div class="qts-footbar">
+      <span>{{.Firmware}}</span>
+      <span>Secure login</span>
+    </div>
+  </section>
+</main>
+<footer class="qts-btm">
+  <span>Network Attached Storage</span>
+  <span>Web Desktop</span>
+</footer>
+</body>
+</html>

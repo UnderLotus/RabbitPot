@@ -1,0 +1,421 @@
+package alert
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/netip"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/underlotus/rabbitpot/internal/config"
+	"github.com/underlotus/rabbitpot/internal/event"
+	"github.com/underlotus/rabbitpot/internal/notify"
+)
+
+type allowMatcher struct {
+	prefix   netip.Prefix
+	services map[string]struct{}
+}
+
+type targetAction struct {
+	decoy   string
+	service string
+	evType  event.Type
+}
+
+type bucket struct {
+	srcIP        string
+	windowStart  time.Time
+	firstEventTS time.Time
+	lastEventTS  time.Time
+	decoys       map[string]struct{}
+	actionCounts map[targetAction]int
+	typeCounts   map[event.Type]int
+	users        map[string]struct{}
+	totalEvents  int
+	escalated    bool
+	notified           bool
+	notifiedSeverity   string
+	pendingAfterNotify int
+}
+
+type Engine struct {
+	window    time.Duration
+	allowlist []allowMatcher
+	buckets   map[string]*bucket
+}
+
+func NewEngine(window time.Duration, rules []config.AllowRule) *Engine {
+	if window <= 0 {
+		window = 60 * time.Second
+	}
+	matchers := make([]allowMatcher, 0, len(rules))
+	for _, r := range rules {
+		src := strings.TrimSpace(r.SrcIP)
+		if src == "" {
+			continue
+		}
+		var prefix netip.Prefix
+		if strings.Contains(src, "/") {
+			p, err := netip.ParsePrefix(src)
+			if err != nil {
+				continue
+			}
+			prefix = p.Masked()
+		} else {
+			addr, err := netip.ParseAddr(src)
+			if err != nil {
+				continue
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		var svcs map[string]struct{}
+		if len(r.Services) > 0 {
+			svcs = make(map[string]struct{}, len(r.Services))
+			for _, s := range r.Services {
+				svcs[strings.ToLower(strings.TrimSpace(s))] = struct{}{}
+			}
+		}
+		matchers = append(matchers, allowMatcher{prefix: prefix, services: svcs})
+	}
+	return &Engine{
+		window:    window,
+		allowlist: matchers,
+		buckets:   make(map[string]*bucket),
+	}
+}
+
+func (e *Engine) IsAllowlisted(srcIP, service string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(srcIP))
+	if err != nil {
+		return false
+	}
+	svc := strings.ToLower(strings.TrimSpace(service))
+	for _, m := range e.allowlist {
+		if !m.prefix.Contains(addr) {
+			continue
+		}
+		if len(m.services) == 0 {
+			return true
+		}
+		if _, ok := m.services[svc]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) Ingest(ev event.Event, now time.Time) []notify.Message {
+	if ev.SrcIP == "" {
+		return nil
+	}
+	if e.IsAllowlisted(ev.SrcIP, ev.Service) {
+		return nil
+	}
+
+	var out []notify.Message
+	b, exists := e.buckets[ev.SrcIP]
+	if exists && now.Sub(b.windowStart) >= e.window {
+		if b.escalated && b.pendingAfterNotify > 0 {
+			out = append(out, formatBucketMessage(b, "summary"))
+		}
+		delete(e.buckets, ev.SrcIP)
+		exists = false
+	}
+
+	if !exists {
+		ts := ev.TS
+		if ts.IsZero() {
+			ts = now
+		}
+		b = &bucket{
+			srcIP:        ev.SrcIP,
+			windowStart:  now,
+			firstEventTS: ts,
+			lastEventTS:  ts,
+			decoys:       make(map[string]struct{}),
+			actionCounts: make(map[targetAction]int),
+			typeCounts:   make(map[event.Type]int),
+			users:        make(map[string]struct{}),
+		}
+		e.buckets[ev.SrcIP] = b
+	}
+
+	evTS := ev.TS
+	if evTS.IsZero() {
+		evTS = now
+	}
+	if evTS.Before(b.firstEventTS) {
+		b.firstEventTS = evTS
+	}
+	if evTS.After(b.lastEventTS) {
+		b.lastEventTS = evTS
+	}
+
+	b.totalEvents++
+	if ev.DecoyID != "" {
+		b.decoys[ev.DecoyID] = struct{}{}
+	}
+	b.actionCounts[targetAction{
+		decoy:   ev.DecoyID,
+		service: ev.Service,
+		evType:  ev.EventType,
+	}]++
+	b.typeCounts[ev.EventType]++
+	if u := ev.Meta["user"]; u != "" {
+		b.users[u] = struct{}{}
+	}
+
+	if isImmediateEvent(ev.EventType) || len(b.decoys) >= 2 {
+		b.escalated = true
+	}
+
+	if b.escalated {
+		sev := computeSeverity(b)
+		if !b.notified {
+			b.notified = true
+			b.notifiedSeverity = sev
+			b.pendingAfterNotify = 0
+			out = append(out, formatBucketMessage(b, "alert"))
+		} else if b.notifiedSeverity != "high" && sev == "high" {
+			b.notifiedSeverity = "high"
+			b.pendingAfterNotify = 0
+			out = append(out, formatBucketMessage(b, "escalated"))
+		} else {
+			b.pendingAfterNotify++
+		}
+	}
+
+	return out
+}
+
+func (e *Engine) Flush(now time.Time) []notify.Message {
+	var out []notify.Message
+	for ip, b := range e.buckets {
+		if now.Sub(b.windowStart) < e.window {
+			continue
+		}
+		if b.escalated && b.pendingAfterNotify > 0 {
+			out = append(out, formatBucketMessage(b, "summary"))
+		}
+		delete(e.buckets, ip)
+	}
+	return out
+}
+
+func computeSeverity(b *bucket) string {
+	if b.typeCounts[event.TypeAuthAttempt] > 0 || len(b.decoys) >= 2 {
+		return "high"
+	}
+	return "medium"
+}
+
+func isImmediateEvent(t event.Type) bool {
+	switch t {
+	case event.TypeHTTPRequest, event.TypeProbe, event.TypeAuthAttempt:
+		return true
+	default:
+		return false
+	}
+}
+
+func formatBucketMessage(b *bucket, kind string) notify.Message {
+	decoys := make([]string, 0, len(b.decoys))
+	for d := range b.decoys {
+		decoys = append(decoys, d)
+	}
+	sort.Strings(decoys)
+
+	severity := computeSeverity(b)
+
+	var title string
+	switch kind {
+	case "escalated":
+		if len(decoys) >= 2 {
+			title = fmt.Sprintf("🟥 Escalated | Same source touched %d decoys", len(decoys))
+		} else {
+			title = "🟥 Escalated | Same source attempted login"
+		}
+	case "summary":
+		title = fmt.Sprintf("📋 60s Summary | %d decoy(s), %d event(s)", len(decoys), b.totalEvents)
+	default:
+		if severity == "high" {
+			if len(decoys) >= 2 {
+				title = fmt.Sprintf("🟥 Alert | Same source touched %d decoys", len(decoys))
+			} else {
+				title = "🟥 Alert | Login attempt on decoy"
+			}
+		} else {
+			title = "🟨 Alert | Decoy touched"
+		}
+	}
+
+	// Group readable actions under each decoy.
+	perDecoy := make(map[string][]string, len(decoys))
+	keys := make([]targetAction, 0, len(b.actionCounts))
+	for k := range b.actionCounts {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].decoy != keys[j].decoy {
+			return keys[i].decoy < keys[j].decoy
+		}
+		if keys[i].service != keys[j].service {
+			return keys[i].service < keys[j].service
+		}
+		return keys[i].evType < keys[j].evType
+	})
+	for _, k := range keys {
+		count := b.actionCounts[k]
+		label := fmt.Sprintf("%s %s ×%d", formatServiceLabel(k.service), formatEventLabel(k.evType), count)
+		perDecoy[k.decoy] = append(perDecoy[k.decoy], label)
+	}
+
+	var body strings.Builder
+	fmt.Fprintf(&body, "Source: %s\n", b.srcIP)
+	fmt.Fprintf(&body, "Time: %s", formatTimeWithOffset(b.lastEventTS.In(time.Local)))
+	for _, d := range decoys {
+		fmt.Fprintf(&body, "\n• %s — %s", d, strings.Join(perDecoy[d], ", "))
+	}
+	if len(b.users) > 0 {
+		users := make([]string, 0, len(b.users))
+		for u := range b.users {
+			users = append(users, u)
+		}
+		sort.Strings(users)
+		fmt.Fprintf(&body, "\nUsers: %s", strings.Join(users, ", "))
+	}
+
+	return notify.Message{
+		Title:      title,
+		Body:       body.String(),
+		Severity:   severity,
+		SrcIP:      b.srcIP,
+		Decoys:     decoys,
+		EventCount: b.totalEvents,
+		Timestamp:  b.lastEventTS,
+	}
+}
+
+func formatTimeWithOffset(t time.Time) string {
+	_, offsetSec := t.Zone()
+	sign := "+"
+	if offsetSec < 0 {
+		sign = "-"
+		offsetSec = -offsetSec
+	}
+	h := offsetSec / 3600
+	m := (offsetSec % 3600) / 60
+	var offsetLabel string
+	if m == 0 {
+		offsetLabel = fmt.Sprintf("UTC%s%d", sign, h)
+	} else {
+		offsetLabel = fmt.Sprintf("UTC%s%d:%02d", sign, h, m)
+	}
+	return fmt.Sprintf("%s (%s)", t.Format("2006-01-02 15:04:05"), offsetLabel)
+}
+
+func formatServiceLabel(svc string) string {
+	switch strings.ToLower(strings.TrimSpace(svc)) {
+	case "http":
+		return "HTTP"
+	case "https":
+		return "HTTPS"
+	case "ssh":
+		return "SSH"
+	case "rdp":
+		return "RDP"
+	case "rtsp":
+		return "RTSP"
+	case "adb":
+		return "ADB"
+	case "smb":
+		return "SMB"
+	case "telnet":
+		return "Telnet"
+	default:
+		if svc == "" {
+			return "TCP"
+		}
+		return strings.ToUpper(svc)
+	}
+}
+
+func formatEventLabel(t event.Type) string {
+	switch t {
+	case event.TypeConnect:
+		return "connect"
+	case event.TypeProbe:
+		return "probe"
+	case event.TypeHTTPRequest:
+		return "request"
+	case event.TypeAuthAttempt:
+		return "login attempt"
+	default:
+		return string(t)
+	}
+}
+
+type RunOptions struct {
+	LogDir       string
+	StatePath    string
+	PollInterval time.Duration
+	Window       time.Duration
+	Allowlist    []config.AllowRule
+	Notifier     notify.Notifier
+	Logger       *log.Logger
+}
+
+func Run(ctx context.Context, opts RunOptions) error {
+	if opts.PollInterval <= 0 {
+		opts.PollInterval = time.Second
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+
+	tailer, err := event.NewTailer(opts.LogDir, opts.StatePath)
+	if err != nil {
+		return err
+	}
+	engine := NewEngine(opts.Window, opts.Allowlist)
+
+	processOnce := func() {
+		now := time.Now().UTC()
+		evs, err := tailer.Poll()
+		if err != nil {
+			logger.Printf("tail error: %v", err)
+		}
+		var msgs []notify.Message
+		for _, ev := range evs {
+			msgs = append(msgs, engine.Ingest(ev, now)...)
+		}
+		msgs = append(msgs, engine.Flush(now)...)
+		for _, msg := range msgs {
+			if opts.Notifier != nil {
+				if err := opts.Notifier.Send(ctx, msg); err != nil {
+					logger.Printf("notify error: %v", err)
+				}
+			} else {
+				logger.Printf("%s | %s", msg.Title, strings.ReplaceAll(msg.Body, "\n", " | "))
+			}
+		}
+	}
+
+	processOnce()
+	ticker := time.NewTicker(opts.PollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			_ = tailer.SaveState()
+			return nil
+		case <-ticker.C:
+			processOnce()
+		}
+	}
+}
