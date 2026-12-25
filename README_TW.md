@@ -11,7 +11,7 @@
 
 用 Go 寫的被動式多誘餌內網蜜罐，適用於一般 Linux 主機、VM 或家用 NAS。
 
-在同一個區域網段（L2）跑 **5–10 台**低互動 `macvlan` 誘餌容器（每台約 5–12 MB RAM，總計 50–100 MB），有人碰到就推送告警到 Discord 或 Telegram。
+在同一個區域網段（L2）跑 **5–10 台**低互動 `macvlan` 誘餌容器（實測每台約 2 MB RAM，總計不到 20 MB），有人碰到就推送告警到 Discord 或 Telegram。
 
 ## 功能
 
@@ -19,8 +19,8 @@
 - **建置前先骰**：用 `./scripts/roll.sh`（或 `init --dry-run`）預覽與重骰，確認後才寫檔建置。
 - **IP 分佈與補位**：平均一半誘餌會落在可用區間的後半段之前（低數字）；`check --fix` 遇到 IP 衝突時，第一台會補目前可用區間最低的 IP，其餘隨機。
 - **選用內網嗅探（快取 30 分鐘）**：`--scan` 讀系統 ARP 表並做有限制的 TCP 探測，避開已佔用 IP/MAC 並對齊 NAS 廠牌（`synology-nas` / `qnap-nas`）。快取於 `<out>/.rabbitpot-scan-cache.json`（`0600`，已 gitignore）。
-- **協議層**：`http`/`https`（內嵌靜態登入頁、未知路徑回 `404`、隨機假 session cookie、記憶體自簽 TLS）、`ssh`（記憶體 Ed25519 key、永遠拒絕登入）、`rdp`（TPKT/X.224 確認回應）、`tcp-canary`（`23` Telnet 提示、`554` RTSP `401`、`5555` ADB `AUTH`、`445` 靜音讀取）。所有 handler 只吃 `net.Listener`。
-- **不留密碼與機密**：丟棄密碼、query string、`Authorization` header、cookie 與原始 body；錯誤訊息會遮蔽 webhook URL 與 bot token。
+- **協議層**：`http`/`https`（內嵌靜態登入頁、未知路徑回 `404`、隨機假 session cookie、記憶體自簽 RSA 2048 TLS、64 連線上限）、`ssh`（記憶體 Ed25519 key、永遠拒絕登入）、`rdp`（TPKT/X.224 NLA/SSL 確認回應）、`tcp-canary`（`23` Telnet 提示、`554` RTSP `401`、`5555` ADB `AUTH`、`445` 靜音讀取）。所有 handler 只吃 `net.Listener`。
+- **不留密碼與防 Mention 注入**：丟棄密碼、query string、`Authorization` header、cookie 與原始 body；錯誤訊息遮蔽 webhook URL 與 bot token；Discord 強制帶 `allowed_mentions`（`parse: []`，只允許白名單數字 User ID）。
 
 ## 預設原型
 
@@ -39,26 +39,54 @@
 
 ## 快速開始
 
-### 1. 先骰並確認設定
+### 方式 A：直接拉取線上映像檔（免裝 Go）
+
+雙架構映像檔（`linux/amd64` + `linux/arm64`）已發佈於 `ghcr.io/underlotus/rabbitpot:latest`。
+
+1. 產生 `decoys.yaml`、`docker-compose.yml` 與 `.env.example`：
 
 ```bash
-./scripts/roll.sh
-```
+mkdir -p rabbitpot && cd rabbitpot
+docker pull ghcr.io/underlotus/rabbitpot:latest
 
-按鍵：`r` 重骰、`y` 寫出 `decoys.yaml`、`docker-compose.yml`、`.env.example`、`logs/<id>/`、`state/`，`q` 取消。
-
-非互動預覽：
-
-```bash
-go run ./cmd/rabbitpot init \
+# 有加 --scan 才需要 --network host
+docker run --rm --network host -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  ghcr.io/underlotus/rabbitpot:latest init \
   --subnet 192.168.1.0/24 \
+  --pool 192.168.1.150-192.168.1.250 \
   --gateway 192.168.1.1 \
   --count 6 \
   --parent eth0 \
   --nas auto \
-  --scan \
-  --dry-run
+  --scan
 ```
+
+可先加 `--dry-run` 預覽不寫檔；之後要檢查內網 IP/MAC 衝突：
+
+```bash
+docker run --rm --network host -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  ghcr.io/underlotus/rabbitpot:latest check --config decoys.yaml --out . --fix
+```
+
+2. 設定通知並啟動：
+
+```bash
+cp .env.example .env
+# 填入 DISCORD_WEBHOOK_URL 和／或 TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+# 選填：DISCORD_MENTION_USER_IDS（預設兩者都 @）、DISCORD_MENTION_MEDIUM_USER_IDS（🟨）、DISCORD_MENTION_HIGH_USER_IDS（🟥）
+docker compose up -d
+```
+
+只有 `alert` 容器會讀取 `.env`。
+
+### 方式 B：從原始碼（互動重骰 / 本地建置）
+
+```bash
+git clone https://github.com/UnderLotus/RabbitPot.git && cd RabbitPot
+./scripts/roll.sh
+```
+
+按鍵：`r` 重骰、`y` 寫出 `decoys.yaml`、`docker-compose.yml`、`.env.example`、`logs/<id>/`、`state/`，`q` 取消。
 
 手動編輯 `decoys.yaml` 後重產 Compose 與目錄：
 
@@ -66,15 +94,7 @@ go run ./cmd/rabbitpot init \
 go run ./cmd/rabbitpot render --config decoys.yaml --out .
 ```
 
-### 2. 拉取映像檔（或衝突檢查並本地建置）
-
-產出的 `docker-compose.yml` 預設使用多架構映像檔（`ghcr.io/underlotus/rabbitpot:latest`，支援 `linux/amd64` + `linux/arm64`）：
-
-```bash
-docker compose pull
-```
-
-若想先重掃一次內網檢查 IP/MAC 衝突（`rabbitpot check --fix`、刷新 30 分鐘快取、只重骰衝突項目）並改為本地建置：
+若想先重掃一次內網檢查 IP/MAC 衝突（`rabbitpot check --fix`）並改為本地建置：
 
 ```bash
 ./scripts/build.sh
@@ -85,17 +105,6 @@ docker compose pull
 ```bash
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o rabbitpot ./cmd/rabbitpot
 ```
-
-### 3. 設定通知並啟動
-
-```bash
-cp .env.example .env
-# 填入 DISCORD_WEBHOOK_URL 和／或 TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
-# 選填：DISCORD_MENTION_USER_IDS（預設兩者都 @）、DISCORD_MENTION_MEDIUM_USER_IDS（🟨）、DISCORD_MENTION_HIGH_USER_IDS（🟥）
-docker compose up -d
-```
-
-只有 `alert` 容器會讀取 `.env`。
 
 ## 指令
 
@@ -113,7 +122,8 @@ docker compose up -d
 - **僅寫 log**：單台誘餌的純 TCP `connect`。
 - **`medium`（立即）**：60 秒視窗內同一 `src_ip` 首次 `http_request` 或 `probe`。
 - **`high`（立即 / 升級補推一次）**：出現 `auth_attempt` 或 60 秒內碰到 **≥ 2 台誘餌**；同視窗已推過 `medium` 時會立即補發 `🟥 Escalated | ...`。
-- **60 秒摘要**：已通知後同視窗的後續事件合併為 `📋 60s Summary`。
+- **視窗摘要**：已通知後同視窗的後續事件合併為 `📋 <window> Summary`（例如 `60s Summary`、`2m Summary`）。
+- **補讀與重試**：日誌依事件本身時間排序聚合（重啟補讀不會把隔幾小時的事件誤併）；發送失敗的告警會暫存於 `./state/state.json.pending.json`（上限 64 筆，退避 `5s → 15s → 60s → 5m`），`state.json` 游標仍正常推進。
 - **白名單**：在 `decoys.yaml` 的 `alert.allowlist` 設定 IP/CIDR（可限定 `services`），保留本地 log 不推播。
 
 ## 部署注意事項

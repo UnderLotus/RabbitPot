@@ -11,7 +11,7 @@
 
 Go-based passive multi-decoy LAN honeypot for Linux hosts, VMs, and home NAS boxes.
 
-Runs **5–10** low-interaction `macvlan` decoy containers on your L2 subnet (~5–12 MB RAM each, ~50–100 MB total) and sends alerts to Discord or Telegram when a source interacts with them.
+Runs **5–10** low-interaction `macvlan` decoy containers on your L2 subnet (~2 MB RAM each in testing, <20 MB total) and sends alerts to Discord or Telegram when a source interacts with them.
 
 ## Features
 
@@ -19,8 +19,8 @@ Runs **5–10** low-interaction `macvlan` decoy containers on your L2 subnet (~5
 - **Pre-build roll**: preview and re-roll decoys before building images (`./scripts/roll.sh` or `init --dry-run`).
 - **IP spreading**: places half of the decoys in the lower half of the available range on average; `--fix` assigns the lowest free IP to the first conflicting decoy and random free IPs to the rest.
 - **Opt-in LAN scan (30m cache)**: `--scan` reads the OS ARP cache and runs bounded TCP hint probes to avoid IP/MAC collisions and align NAS vendor (`synology-nas` / `qnap-nas`). Cached at `<out>/.rabbitpot-scan-cache.json` (`0600`, gitignored).
-- **Protocols**: `http`/`https` (embedded static login pages, `404` on unknown paths, random fake session cookie, in-memory self-signed TLS), `ssh` (in-memory Ed25519 key, always rejects auth), `rdp` (TPKT/X.224 Connection Confirm), `tcp-canary` (`23` Telnet prompt, `554` RTSP `401`, `5555` ADB `AUTH`, `445` passive peek). Handlers accept `net.Listener`.
-- **Credential omission**: drops passwords, query strings, `Authorization` headers, cookies, and raw bodies immediately. Redacts webhook URLs and bot tokens from errors.
+- **Protocols**: `http`/`https` (embedded static login pages, `404` on unknown paths, random fake session cookie, in-memory self-signed RSA 2048 TLS, 64-conn cap), `ssh` (in-memory Ed25519 key, always rejects auth), `rdp` (TPKT/X.224 NLA/SSL confirm), `tcp-canary` (`23` Telnet prompt, `554` RTSP `401`, `5555` ADB `AUTH`, `445` passive peek). Handlers accept `net.Listener`.
+- **Credential & mention safety**: drops passwords, query strings, `Authorization` headers, cookies, and raw bodies immediately; redacts webhook URLs and bot tokens from errors; enforces Discord `allowed_mentions` (`parse: []` plus optional numeric `users` allowlist).
 
 ## Archetypes
 
@@ -39,26 +39,54 @@ Excludes `office-printer` (`631`/`9100` noise on home LANs) and Apple/iOS device
 
 ## Quickstart
 
-### 1. Roll decoys
+### Option A: Pull prebuilt image (no Go required)
+
+Prebuilt multi-arch images (`linux/amd64` + `linux/arm64`) are published to `ghcr.io/underlotus/rabbitpot:latest`.
+
+1. Generate `decoys.yaml`, `docker-compose.yml`, and `.env.example`:
 
 ```bash
-./scripts/roll.sh
-```
+mkdir -p rabbitpot && cd rabbitpot
+docker pull ghcr.io/underlotus/rabbitpot:latest
 
-Keys: `r` re-roll, `y` write `decoys.yaml`, `docker-compose.yml`, `.env.example`, `logs/<id>/`, `state/`, `q` quit.
-
-Non-interactive preview:
-
-```bash
-go run ./cmd/rabbitpot init \
+# Add --network host only if you pass --scan
+docker run --rm --network host -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  ghcr.io/underlotus/rabbitpot:latest init \
   --subnet 192.168.1.0/24 \
+  --pool 192.168.1.150-192.168.1.250 \
   --gateway 192.168.1.1 \
   --count 6 \
   --parent eth0 \
   --nas auto \
-  --scan \
-  --dry-run
+  --scan
 ```
+
+Add `--dry-run` first to preview before writing files. To check for LAN conflicts later:
+
+```bash
+docker run --rm --network host -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  ghcr.io/underlotus/rabbitpot:latest check --config decoys.yaml --out . --fix
+```
+
+2. Configure alerts and start:
+
+```bash
+cp .env.example .env
+# Set DISCORD_WEBHOOK_URL and/or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+# Optional: DISCORD_MENTION_USER_IDS (default for both), DISCORD_MENTION_MEDIUM_USER_IDS (🟨), DISCORD_MENTION_HIGH_USER_IDS (🟥)
+docker compose up -d
+```
+
+Only the `alert` container loads `.env`.
+
+### Option B: From source (interactive roller / local build)
+
+```bash
+git clone https://github.com/UnderLotus/RabbitPot.git && cd RabbitPot
+./scripts/roll.sh
+```
+
+Keys: `r` re-roll, `y` write `decoys.yaml`, `docker-compose.yml`, `.env.example`, `logs/<id>/`, `state/`, `q` quit.
 
 After manual edits to `decoys.yaml`:
 
@@ -66,15 +94,7 @@ After manual edits to `decoys.yaml`:
 go run ./cmd/rabbitpot render --config decoys.yaml --out .
 ```
 
-### 2. Pull image (or check conflicts & build locally)
-
-By default, `docker-compose.yml` uses the prebuilt multi-arch image (`ghcr.io/underlotus/rabbitpot:latest`, `linux/amd64` + `linux/arm64`):
-
-```bash
-docker compose pull
-```
-
-To run a fresh live LAN conflict check (`rabbitpot check --fix`), refresh the 30m cache, re-roll only colliding IP/MAC values, and build locally instead:
+To run a live conflict check (`rabbitpot check --fix`) and build locally instead of pulling GHCR:
 
 ```bash
 ./scripts/build.sh
@@ -85,17 +105,6 @@ Without Go on the target host, cross-compile first:
 ```bash
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o rabbitpot ./cmd/rabbitpot
 ```
-
-### 3. Configure alerts & start
-
-```bash
-cp .env.example .env
-# Set DISCORD_WEBHOOK_URL and/or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
-# Optional: DISCORD_MENTION_USER_IDS (default for both), DISCORD_MENTION_MEDIUM_USER_IDS (🟨), DISCORD_MENTION_HIGH_USER_IDS (🟥)
-docker compose up -d
-```
-
-Only the `alert` container loads `.env`.
 
 ## Commands
 
@@ -113,7 +122,8 @@ Only the `alert` container loads `.env`.
 - **Log-only**: single-decoy TCP `connect`.
 - **`medium` (immediate)**: first `http_request` or `probe` per `src_ip` in a 60s window.
 - **`high` (immediate / one-time escalation)**: `auth_attempt` or `>= 2` decoys hit within 60s. Sends an immediate escalation alert (`🟥 Escalated | ...`) if `medium` was already sent.
-- **60s summary**: subsequent events in the same window merge into a `📋 60s Summary` message.
+- **Window summary**: subsequent events in the same window merge into a `📋 <window> Summary` message (e.g. `60s Summary`, `2m Summary`).
+- **Backfill & delivery**: logs are sorted and aggregated by event timestamp (preventing stale events from merging on restart). Failed pushes queue in `./state/state.json.pending.json` (cap 64, backoff `5s → 15s → 60s → 5m`) while `state.json` keeps advancing.
 - **Allowlist**: `alert.allowlist` in `decoys.yaml` suppresses pushes per IP/CIDR (and optional `services`) while keeping local logs.
 
 ## Deployment Notes
