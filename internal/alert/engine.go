@@ -111,6 +111,30 @@ func (e *Engine) IsAllowlisted(srcIP, service string) bool {
 }
 
 func (e *Engine) Ingest(ev event.Event, now time.Time) []notify.Message {
+	if ev.EventType == event.TypeIPConflict {
+		evTS := ev.TS
+		if evTS.IsZero() {
+			evTS = now
+		}
+		expected := ev.Meta["expected_mac"]
+		seen := ev.Meta["conflict_mac"]
+		reason := ev.Meta["reason"]
+		body := fmt.Sprintf("Time: %s\n• %s (%s) — expected %s, seen %s",
+			formatTimeWithOffset(evTS.In(time.Local)), ev.DecoyID, ev.DstIP, expected, seen)
+		if reason != "" {
+			body += fmt.Sprintf(" (%s)", reason)
+		}
+		return []notify.Message{{
+			Title:      "🟥 Conflict | Decoy IP claimed by another MAC",
+			Body:       body,
+			Severity:   "high",
+			SrcIP:      ev.SrcIP,
+			Decoys:     []string{ev.DecoyID},
+			EventCount: 1,
+			Timestamp:  evTS,
+		}}
+	}
+
 	if ev.SrcIP == "" {
 		return nil
 	}

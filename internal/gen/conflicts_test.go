@@ -85,7 +85,7 @@ func TestResolveConflictsExhaustedPool(t *testing.T) {
 	}
 }
 
-func TestResolveConflictsFirstGetsLowestIP(t *testing.T) {
+func TestResolveConflictsFirstUsesOffsetWithMin3(t *testing.T) {
 	cfg := &config.Config{
 		Version: config.CurrentVersion,
 		Network: config.Network{
@@ -101,7 +101,7 @@ func TestResolveConflictsFirstGetsLowestIP(t *testing.T) {
 	}
 	res := &scan.Result{
 		OccupiedIPs: map[string]struct{}{
-			"192.168.1.10": {}, // lowest is occupied, so lowest free is .11
+			"192.168.1.10": {}, // lowest free is .11; default offset +8 -> .19
 			"192.168.1.15": {},
 			"192.168.1.20": {},
 		},
@@ -113,10 +113,30 @@ func TestResolveConflictsFirstGetsLowestIP(t *testing.T) {
 	if len(changes) != 2 {
 		t.Fatalf("expected 2 changes, got %d", len(changes))
 	}
-	if cfg.Decoys[0].IP != "192.168.1.11" {
-		t.Fatalf("expected first conflict d1 to receive lowest free IP 192.168.1.11, got %s", cfg.Decoys[0].IP)
+	if cfg.Decoys[0].IP != "192.168.1.19" {
+		t.Fatalf("expected first conflict d1 to receive lowestFree+8 (192.168.1.19), got %s", cfg.Decoys[0].IP)
 	}
-	if cfg.Decoys[1].IP == "192.168.1.11" || cfg.Decoys[1].IP == "192.168.1.20" || cfg.Decoys[1].IP == "192.168.1.25" {
+	if cfg.Decoys[1].IP == "192.168.1.19" || cfg.Decoys[1].IP == "192.168.1.20" || cfg.Decoys[1].IP == "192.168.1.25" {
 		t.Fatalf("unexpected second conflict d2 IP %s", cfg.Decoys[1].IP)
+	}
+
+	// Passing offset < 3 clamps to MinConflictOffset (3): lowestFree .11 + 3 -> .14.
+	cfg2 := &config.Config{
+		Version: config.CurrentVersion,
+		Network: config.Network{
+			Subnet: "192.168.1.0/24",
+			Pool:   "192.168.1.10-192.168.1.20",
+		},
+		Decoys: []config.Decoy{
+			{ID: "d1", Archetype: archetype.IDQNAPNAS, IP: "192.168.1.15", MAC: "e8:43:b6:01:02:03"},
+		},
+	}
+	if _, err := ResolveConflictsWithOffset(cfg2, &scan.Result{
+		OccupiedIPs: map[string]struct{}{"192.168.1.10": {}, "192.168.1.15": {}},
+	}, rand.New(rand.NewSource(1)), 1); err != nil {
+		t.Fatalf("ResolveConflictsWithOffset failed: %v", err)
+	}
+	if cfg2.Decoys[0].IP != "192.168.1.14" {
+		t.Fatalf("expected offset clamped to 3 (192.168.1.14), got %s", cfg2.Decoys[0].IP)
 	}
 }

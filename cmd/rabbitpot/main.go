@@ -24,6 +24,8 @@ func main() {
 		err = runCheck(os.Args[2:])
 	case "decoy":
 		err = runDecoy(os.Args[2:])
+	case "arpwatch":
+		err = runARPWatch(os.Args[2:])
 	case "alert":
 		err = runAlert(os.Args[2:])
 	case "version", "-v", "--version":
@@ -51,7 +53,8 @@ Usage:
   rabbitpot init   [flags]   Generate decoys.yaml, docker-compose.yml, and .env.example
   rabbitpot render [flags]   Re-render docker-compose.yml and log dirs from an existing decoys.yaml
   rabbitpot check  [flags]   Re-scan LAN for conflicts against decoys.yaml (--fix re-rolls collisions)
-  rabbitpot decoy  [flags]   Run listeners for a single configured decoy
-  rabbitpot alert  [flags]   Tail decoy JSONL logs, aggregate, and send alerts
+  rabbitpot decoy    [flags]   Run listeners for a single configured decoy
+  rabbitpot arpwatch [flags]   Passively detect L2 ARP IP conflicts against decoys.yaml
+  rabbitpot alert    [flags]   Tail decoy JSONL logs, aggregate, and send alerts
   rabbitpot version          Print version`)
 }

@@ -172,6 +172,11 @@ func writeBundle(outDir string, cfg *config.Config, image string) error {
 	if err := os.MkdirAll(filepath.Join(outDir, "state"), 0o755); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
+	arpDir := filepath.Join(outDir, "logs", "arpwatch")
+	if err := os.MkdirAll(arpDir, 0o775); err != nil {
+		return fmt.Errorf("create arpwatch log dir: %w", err)
+	}
+	_ = os.Chmod(arpDir, 0o775)
 
 	decoysPath := filepath.Join(outDir, "decoys.yaml")
 	if err := config.Save(decoysPath, cfg); err != nil {
@@ -189,6 +194,11 @@ func writeComposeAndEnv(outDir string, cfg *config.Config, image string) error {
 	if err := os.MkdirAll(filepath.Join(outDir, "state"), 0o755); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
+	arpDir := filepath.Join(outDir, "logs", "arpwatch")
+	if err := os.MkdirAll(arpDir, 0o775); err != nil {
+		return fmt.Errorf("create arpwatch log dir: %w", err)
+	}
+	_ = os.Chmod(arpDir, 0o775)
 
 	composePath := filepath.Join(outDir, "docker-compose.yml")
 	if err := os.WriteFile(composePath, []byte(gen.RenderCompose(cfg, image)), 0o644); err != nil {

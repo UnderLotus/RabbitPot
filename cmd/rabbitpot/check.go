@@ -23,10 +23,12 @@ func runCheck(args []string) error {
 		fix        bool
 		scanCache  string
 		image      string
+		offset     int
 	)
 	fs.StringVar(&configPath, "config", "decoys.yaml", "Path to existing decoys.yaml")
 	fs.StringVar(&outDir, "out", ".", "Output directory for regenerated docker-compose.yml")
 	fs.BoolVar(&fix, "fix", false, "Re-roll only conflicting IP/MAC values and update decoys.yaml + docker-compose.yml")
+	fs.IntVar(&offset, "offset", gen.DefaultConflictOffset, "Minimum offset above lowest free IP for the first IP conflict (clamped >= 3)")
 	fs.StringVar(&scanCache, "scan-cache", "", "Path to scan cache JSON to refresh (default: <out>/.rabbitpot-scan-cache.json)")
 	fs.StringVar(&image, "image", gen.DefaultImage, "Docker image name for docker-compose.yml")
 
@@ -94,7 +96,7 @@ func runCheck(args []string) error {
 	}
 
 	rng := rand.New(rand.NewSource(time.Now().UTC().UnixNano()))
-	changes, err := gen.ResolveConflicts(cfg, scanRes, rng)
+	changes, err := gen.ResolveConflictsWithOffset(cfg, scanRes, rng, offset)
 	if err != nil {
 		return err
 	}

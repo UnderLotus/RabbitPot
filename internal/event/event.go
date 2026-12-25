@@ -12,6 +12,7 @@ const (
 	TypeProbe       Type = "probe"
 	TypeHTTPRequest Type = "http_request"
 	TypeAuthAttempt Type = "auth_attempt"
+	TypeIPConflict  Type = "ip_conflict"
 )
 
 type Event struct {

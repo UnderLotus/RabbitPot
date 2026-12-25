@@ -17,7 +17,8 @@ Runs **5–10** low-interaction `macvlan` decoy containers on your L2 subnet (~2
 
 - **Consistent archetype generator**: rolls hostname, IEEE vendor MAC OUI, ports, paired OS/SSH banner/`Server` header, and location together.
 - **Pre-build roll**: preview and re-roll decoys before building images (`./scripts/roll.sh` or `init --dry-run`).
-- **IP spreading**: places half of the decoys in the lower half of the available range on average; `--fix` assigns the lowest free IP to the first conflicting decoy and random free IPs to the rest.
+- **IP spreading**: places half of the decoys in the lower half of the available range on average; `check --fix` assigns `>= lowestFree + N` (default `8`, clamped `>= 3`) to the first conflicting decoy and random free IPs to the rest.
+- **Passive ARP conflict watch**: a lightweight `arpwatch` sidecar (`CAP_NET_RAW` only, zero open ports, `network_mode: host`) passively listens for another MAC claiming a decoy IP or sending an RFC 5227 probe and emits a `high` conflict alert (10m cooldown) through the existing pipeline.
 - **Opt-in LAN scan (30m cache)**: `--scan` reads the OS ARP cache and runs bounded TCP hint probes to avoid IP/MAC collisions and align NAS vendor (`synology-nas` / `qnap-nas`). Cached at `<out>/.rabbitpot-scan-cache.json` (`0600`, gitignored).
 - **Protocols**: `http`/`https` (embedded static login pages, `404` on unknown paths, random fake session cookie, in-memory self-signed RSA 2048 TLS, 64-conn cap), `ssh` (in-memory Ed25519 key, always rejects auth), `rdp` (TPKT/X.224 NLA/SSL confirm), `tcp-canary` (`23` Telnet prompt, `554` RTSP `401`, `5555` ADB `AUTH`, `445` passive peek). Handlers accept `net.Listener`.
 - **Credential & mention safety**: drops passwords, query strings, `Authorization` headers, cookies, and raw bodies immediately; redacts webhook URLs and bot tokens from errors; enforces Discord `allowed_mentions` (`parse: []` plus optional numeric `users` allowlist).
@@ -112,7 +113,8 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o rabbitpot ./cmd/rabbitpot
 |---|---|---|
 | `init` | `--subnet`, `--pool`, `--exclude`, `--count`, `--nas auto\|bait\|synology\|qnap`, `--parent`, `--gateway`, `--seed`, `--scan`, `--scan-cache`, `--scan-refresh`, `--dry-run`, `--out` | Roll decoys and write config/compose files |
 | `render` | `--config`, `--out`, `--image` | Regenerate `docker-compose.yml` and log dirs from `decoys.yaml` |
-| `check` | `--config`, `--out`, `--fix`, `--scan-cache`, `--image` | Re-scan LAN for IP/MAC conflicts (`--fix` re-rolls collisions) |
+| `check` | `--config`, `--out`, `--fix`, `--offset`, `--scan-cache`, `--image` | Re-scan LAN for IP/MAC conflicts (`--fix` re-rolls collisions; first IP gets `>= lowestFree + offset`, default `8`, min `3`) |
+| `arpwatch` | `--config`, `--iface`, `--log-dir`, `--cooldown` | Passively watch L2 ARP for decoy IP conflicts (Linux `AF_PACKET`) |
 | `decoy` | `--config`, `--id`, `--log-dir`, `--listen` | Run one decoy |
 | `alert` | `--config`, `--log-dir`, `--state`, `--window`, `--poll` | Tail logs, aggregate, notify |
 | `version` | — | Print version |

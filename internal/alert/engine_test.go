@@ -340,3 +340,29 @@ func TestRunConcurrencyRetryAndBackfillTimestamps(t *testing.T) {
 		t.Fatalf("expected pending file removed after drain, stat err=%v", err)
 	}
 }
+
+func TestEngineIPConflictAlert(t *testing.T) {
+	eng := NewEngine(60*time.Second, []config.AllowRule{{SrcIP: "192.168.1.233"}})
+	t0 := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	msgs := eng.Ingest(event.Event{
+		TS:        t0,
+		DecoyID:   "ds-backup",
+		Archetype: "synology-nas",
+		SrcIP:     "192.168.1.233",
+		DstIP:     "192.168.1.233",
+		Service:   "arp",
+		EventType: event.TypeIPConflict,
+		Meta: map[string]string{
+			"expected_mac": "00:11:32:1f:96:81",
+			"conflict_mac": "aa:bb:cc:dd:ee:ff",
+			"reason":       "arp_reply",
+		},
+	}, t0)
+	if len(msgs) != 1 || msgs[0].Severity != "high" || !strings.Contains(msgs[0].Title, "Conflict") {
+		t.Fatalf("expected high conflict alert bypassing allowlist, got %+v", msgs)
+	}
+	if !strings.Contains(msgs[0].Body, "aa:bb:cc:dd:ee:ff") {
+		t.Fatalf("expected conflict MAC in body, got:\n%s", msgs[0].Body)
+	}
+}

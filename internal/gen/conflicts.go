@@ -75,7 +75,21 @@ func DetectConflicts(cfg *config.Config, scanRes *scan.Result) []Conflict {
 	return out
 }
 
+const (
+	// DefaultConflictOffset skips past small contiguous DHCP leases when picking the first replacement IP.
+	DefaultConflictOffset = 8
+	// MinConflictOffset enforces a minimum offset of 3 above the lowest free IP.
+	MinConflictOffset = 3
+)
+
 func ResolveConflicts(cfg *config.Config, scanRes *scan.Result, rng *rand.Rand) ([]ConflictChange, error) {
+	return ResolveConflictsWithOffset(cfg, scanRes, rng, DefaultConflictOffset)
+}
+
+func ResolveConflictsWithOffset(cfg *config.Config, scanRes *scan.Result, rng *rand.Rand, offset int) ([]ConflictChange, error) {
+	if offset < MinConflictOffset {
+		offset = MinConflictOffset
+	}
 	conflicts := DetectConflicts(cfg, scanRes)
 	if len(conflicts) == 0 {
 		return nil, nil
@@ -168,10 +182,11 @@ func ResolveConflicts(cfg *config.Config, scanRes *scan.Result, rng *rand.Rand) 
 			if len(free) == 0 {
 				return nil, fmt.Errorf("no free IP left in pool %q to resolve conflict for %s", cfg.Network.Pool, d.ID)
 			}
-			// First IP conflict gets the lowest available IP; remaining ones pick randomly.
+			// First IP conflict picks >= lowestFree + offset (min 3); falls back to +3, then lowestFree.
+			// Remaining IP conflicts pick randomly.
 			var newIP string
 			if !assignedLowestIP {
-				newIP = free[0]
+				newIP = pickOffsetIP(free, offset)
 				assignedLowestIP = true
 			} else {
 				newIP = free[rng.Intn(len(free))]
@@ -219,6 +234,19 @@ func ResolveConflicts(cfg *config.Config, scanRes *scan.Result, rng *rand.Rand) 
 	}
 
 	return changes, nil
+}
+
+func pickOffsetIP(free []string, offset int) string {
+	base := ipv4ToUint32(netip.MustParseAddr(free[0]))
+	for _, want := range []int{offset, MinConflictOffset} {
+		target := base + uint32(want)
+		for _, ip := range free {
+			if ipv4ToUint32(netip.MustParseAddr(ip)) >= target {
+				return ip
+			}
+		}
+	}
+	return free[0]
 }
 
 func hasReasonPrefix(reasons []string, prefix string) bool {

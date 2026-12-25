@@ -244,6 +244,9 @@ func TestRenderComposeHardening(t *testing.T) {
 		"./logs:/var/log/rabbitpot:ro",
 		"./state:/var/lib/rabbitpot:rw",
 		"/etc/localtime:/etc/localtime:ro",
+		"container_name: rabbitpot-arpwatch",
+		"- NET_RAW",
+		"./logs/arpwatch:/var/log/rabbitpot:rw",
 	} {
 		if !strings.Contains(yml, must) {
 			t.Fatalf("compose missing %q", must)

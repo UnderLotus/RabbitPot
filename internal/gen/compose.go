@@ -66,6 +66,26 @@ func RenderCompose(cfg *config.Config, image string) string {
 	b.WriteString("      - ./state:/var/lib/rabbitpot:rw\n")
 	b.WriteString("      - /etc/localtime:/etc/localtime:ro\n\n")
 
+	// Passive L2 ARP conflict listener: zero exposed ports, only CAP_NET_RAW.
+	// Uses host gid so it can write ./logs/arpwatch without CAP_DAC_OVERRIDE.
+	b.WriteString("  arpwatch:\n")
+	fmt.Fprintf(&b, "    image: %s\n", image)
+	b.WriteString("    container_name: rabbitpot-arpwatch\n")
+	b.WriteString("    network_mode: host\n")
+	fmt.Fprintf(&b, "    user: \"0:%d\"\n", os.Getgid())
+	fmt.Fprintf(&b, "    command: [\"arpwatch\", \"--config\", \"/etc/rabbitpot/decoys.yaml\", \"--iface\", \"%s\", \"--log-dir\", \"/var/log/rabbitpot\"]\n", cfg.Network.Parent)
+	b.WriteString("    read_only: true\n")
+	b.WriteString("    cap_drop:\n")
+	b.WriteString("      - ALL\n")
+	b.WriteString("    cap_add:\n")
+	b.WriteString("      - NET_RAW\n")
+	b.WriteString("    security_opt:\n")
+	b.WriteString("      - no-new-privileges:true\n")
+	b.WriteString("    restart: unless-stopped\n")
+	b.WriteString("    volumes:\n")
+	b.WriteString("      - ./decoys.yaml:/etc/rabbitpot/decoys.yaml:ro\n")
+	b.WriteString("      - ./logs/arpwatch:/var/log/rabbitpot:rw\n\n")
+
 	b.WriteString("networks:\n")
 	b.WriteString("  rabbitpot_lan:\n")
 	b.WriteString("    driver: macvlan\n")
