@@ -239,6 +239,12 @@ func (m *Multi) Name() string { return "multi" }
 
 func (m *Multi) Len() int { return len(m.targets) }
 
+func (m *Multi) Targets() []Notifier {
+	out := make([]Notifier, len(m.targets))
+	copy(out, m.targets)
+	return out
+}
+
 func (m *Multi) Send(ctx context.Context, msg Message) error {
 	var errs []error
 	for _, t := range m.targets {

@@ -1,8 +1,10 @@
 package scan
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseProcNetARP(t *testing.T) {
@@ -35,5 +37,21 @@ func TestParseDarwinARP(t *testing.T) {
 	}
 	if got[1].IP != "192.168.1.50" || got[1].MAC != "24:5e:be:01:02:03" {
 		t.Fatalf("unexpected entry: %+v", got[1])
+	}
+}
+
+func TestScanMarksIncompleteOnTimeout(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	res, err := Scan(ctx, Options{
+		CandidateIPs: []string{"192.0.2.1", "192.0.2.2"},
+		ProbeTimeout: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Scan returned unexpected error: %v", err)
+	}
+	if !res.Incomplete {
+		t.Fatalf("expected Incomplete=true when context deadline already expired")
 	}
 }

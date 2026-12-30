@@ -18,7 +18,7 @@
 - **原型一致性生成**：hostname、真實 IEEE 廠商 MAC OUI、port、成對的 OS / SSH banner / `Server` header 與位置標籤一起抽。
 - **建置前先骰**：用 `./scripts/roll.sh`（或 `init --dry-run`）預覽與重骰，確認後才寫檔建置。
 - **IP 分佈與補位**：平均一半誘餌會落在可用區間的後半段之前（低數字）；`check --fix` 遇到 IP 衝突時，第一台會補 `>= lowestFree + N`（預設 `8`，下限鎖 `3`），其餘隨機。
-- **被動 ARP 撞號偵測**：輕量 `arpwatch` sidecar（只拿 `CAP_NET_RAW`、零對外 port、`network_mode: host`）純被動聽 L2 ARP 與 RFC 5227 probe，發現其他 MAC 搶用誘餌 IP 時送出 `high` 衝突警報（10 分鐘冷卻），共用現有通知管線。
+- **被動 ARP 撞號偵測**：輕量 `arpwatch` sidecar（只拿 `CAP_NET_RAW`、零對外 port、`network_mode: host`）純被動聽 L2 ARP，RFC 5227 probe 送 `medium`、實際搶用送 `high`（10 分鐘冷卻，冷卻內允許從 probe 升級為 claim），共用現有通知管線。
 - **選用內網嗅探（快取 30 分鐘）**：`--scan` 讀系統 ARP 表並做有限制的 TCP 探測，避開已佔用 IP/MAC 並對齊 NAS 廠牌（`synology-nas` / `qnap-nas`）。快取於 `<out>/.rabbitpot-scan-cache.json`（`0600`，已 gitignore）。
 - **協議層**：`http`/`https`（內嵌靜態登入頁、未知路徑回 `404`、隨機假 session cookie、記憶體自簽 RSA 2048 TLS、64 連線上限）、`ssh`（記憶體 Ed25519 key、永遠拒絕登入）、`rdp`（TPKT/X.224 NLA/SSL 確認回應）、`tcp-canary`（`23` Telnet 提示、`554` RTSP `401`、`5555` ADB `AUTH`、`445` 靜音讀取）。所有 handler 只吃 `net.Listener`。
 - **不留密碼與防 Mention 注入**：丟棄密碼、query string、`Authorization` header、cookie 與原始 body；錯誤訊息遮蔽 webhook URL 與 bot token；Discord 強制帶 `allowed_mentions`（`parse: []`，只允許白名單數字 User ID）。

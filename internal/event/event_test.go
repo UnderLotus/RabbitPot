@@ -1,7 +1,10 @@
 package event
 
 import (
+	"bytes"
+	"log"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,5 +98,36 @@ func TestWriterAndTailerRotationSafe(t *testing.T) {
 	}
 	if len(evs3) != 0 {
 		t.Fatalf("Poll 3 got %d duplicate events, want 0", len(evs3))
+	}
+}
+
+func TestWriterRateLimitsEmitErrors(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "d.jsonl")
+	w, err := NewWriter(logPath, 1024*1024, 1)
+	if err != nil {
+		t.Fatalf("NewWriter failed: %v", err)
+	}
+	var buf bytes.Buffer
+	w.SetErrorLogger(log.New(&buf, "", 0), 50*time.Millisecond)
+
+	// Force write failure by closing the underlying file descriptor while keeping w.file non-nil.
+	_ = w.file.Close()
+
+	for i := 0; i < 5; i++ {
+		if err := w.Emit(Event{DecoyID: "d", EventType: TypeConnect}); err == nil {
+			t.Fatalf("expected write error on closed fd")
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 rate-limited error line, got %d:\n%s", len(lines), buf.String())
+	}
+
+	time.Sleep(60 * time.Millisecond)
+	_ = w.Emit(Event{DecoyID: "d", EventType: TypeConnect})
+	lines = strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "4 suppressed") {
+		t.Fatalf("expected 2nd line reporting 4 suppressed errors, got:\n%s", buf.String())
 	}
 }

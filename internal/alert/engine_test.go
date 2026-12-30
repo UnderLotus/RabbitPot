@@ -187,11 +187,17 @@ func TestCustomWindowSummaryLabel(t *testing.T) {
 
 type flakyNotifier struct {
 	mu       sync.Mutex
+	name     string
 	failNext int
 	sent     []notify.Message
 }
 
-func (f *flakyNotifier) Name() string { return "flaky" }
+func (f *flakyNotifier) Name() string {
+	if f.name != "" {
+		return f.name
+	}
+	return "flaky"
+}
 
 func (f *flakyNotifier) Send(_ context.Context, msg notify.Message) error {
 	time.Sleep(15 * time.Millisecond)
@@ -364,5 +370,104 @@ func TestEngineIPConflictAlert(t *testing.T) {
 	}
 	if !strings.Contains(msgs[0].Body, "aa:bb:cc:dd:ee:ff") {
 		t.Fatalf("expected conflict MAC in body, got:\n%s", msgs[0].Body)
+	}
+
+	probeMsgs := eng.Ingest(event.Event{
+		TS:        t0,
+		DecoyID:   "ds-backup",
+		Archetype: "synology-nas",
+		SrcIP:     "0.0.0.0",
+		DstIP:     "192.168.1.233",
+		Service:   "arp",
+		EventType: event.TypeIPConflict,
+		Meta: map[string]string{
+			"expected_mac": "00:11:32:1f:96:81",
+			"conflict_mac": "12:34:56:78:9a:bc",
+			"reason":       "rfc5227_probe",
+		},
+	}, t0)
+	if len(probeMsgs) != 1 || probeMsgs[0].Severity != "medium" || !strings.Contains(probeMsgs[0].Title, "🟨") {
+		t.Fatalf("expected medium probe alert, got %+v", probeMsgs)
+	}
+}
+
+func TestRunMultiTargetIsolationAndExpiry(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "logs")
+	statePath := filepath.Join(dir, "state", "state.json")
+	if err := os.MkdirAll(filepath.Join(logDir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-seed an expired telegram item (>24h old) to verify bounded retry lifetime.
+	expired := []pendingItem{{
+		ID:        1,
+		Target:    "telegram",
+		Msg:       notify.Message{Title: "old", Body: "expired", Severity: "medium"},
+		CreatedAt: time.Now().UTC().Add(-25 * time.Hour),
+		Attempts:  1,
+	}}
+	if err := savePending(pendingFilePath(statePath), expired); err != nil {
+		t.Fatal(err)
+	}
+
+	wA, err := event.NewWriter(filepath.Join(logDir, "a", "a.jsonl"), 1024*1024, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wA.Close()
+
+	now := time.Now().UTC()
+	_ = wA.Emit(event.Event{TS: now, DecoyID: "a", SrcIP: "192.168.1.50", Service: "http", EventType: event.TypeHTTPRequest})
+	_ = wA.Emit(event.Event{TS: now.Add(time.Millisecond), DecoyID: "a", SrcIP: "192.168.1.51", Service: "http", EventType: event.TypeHTTPRequest})
+
+	discord := &flakyNotifier{name: "discord"}
+	telegram := &flakyNotifier{name: "telegram", failNext: 100}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, RunOptions{
+			LogDir:       logDir,
+			StatePath:    statePath,
+			PollInterval: 20 * time.Millisecond,
+			Window:       60 * time.Second,
+			Notifier:     notify.NewMulti(discord, telegram),
+		})
+	}()
+
+	// Healthy discord receives both alerts promptly without being blocked by failing telegram.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if discord.count() >= 2 {
+			// Wait a short beat to confirm discord receives no duplicate retries and expired item drops.
+			time.Sleep(150 * time.Millisecond)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+
+	if got := discord.count(); got != 2 {
+		t.Fatalf("discord received %d alerts, want exactly 2 (no block, no duplicates)", got)
+	}
+	if got := telegram.count(); got != 0 {
+		t.Fatalf("broken telegram unexpectedly delivered %d alerts", got)
+	}
+
+	rem := loadPending(pendingFilePath(statePath))
+	if len(rem) != 2 {
+		t.Fatalf("expected exactly 2 pending telegram items (expired item dropped), got %d: %+v", len(rem), rem)
+	}
+	for _, it := range rem {
+		if it.Target != "telegram" {
+			t.Fatalf("expected only telegram items remaining, got target=%q", it.Target)
+		}
+		if it.Msg.Title == "old" {
+			t.Fatalf("expired pending item must have been dropped")
+		}
 	}
 }

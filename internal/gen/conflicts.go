@@ -41,6 +41,16 @@ func DetectConflicts(cfg *config.Config, scanRes *scan.Result) []Conflict {
 	if gw := strings.TrimSpace(cfg.Network.Gateway); gw != "" {
 		occupiedIPs[gw] = struct{}{}
 	}
+	excludedIPs := make(map[string]struct{})
+	for _, ex := range cfg.Network.Exclude {
+		for _, item := range strings.Split(ex, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			_ = addExclusion(excludedIPs, item)
+		}
+	}
 
 	seenIP := make(map[string]struct{}, len(cfg.Decoys))
 	seenMAC := make(map[string]struct{}, len(cfg.Decoys))
@@ -52,6 +62,8 @@ func DetectConflicts(cfg *config.Config, scanRes *scan.Result) []Conflict {
 
 		if _, hit := occupiedIPs[ip]; hit {
 			reasons = append(reasons, "ip_occupied")
+		} else if _, hit := excludedIPs[ip]; hit {
+			reasons = append(reasons, "ip_excluded")
 		} else if _, dup := seenIP[ip]; dup {
 			reasons = append(reasons, "ip_duplicate")
 		}
@@ -112,6 +124,17 @@ func ResolveConflictsWithOffset(cfg *config.Config, scanRes *scan.Result, rng *r
 	}
 	if gw := strings.TrimSpace(cfg.Network.Gateway); gw != "" {
 		blockedIPs[gw] = struct{}{}
+	}
+	for _, ex := range cfg.Network.Exclude {
+		for _, item := range strings.Split(ex, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			if err := addExclusion(blockedIPs, item); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Reserve all non-conflicting decoy addresses first.

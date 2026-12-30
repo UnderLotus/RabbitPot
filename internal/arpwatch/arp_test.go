@@ -97,4 +97,30 @@ func TestParseARPAndDetector(t *testing.T) {
 	if !hit || ev.Meta["reason"] != "rfc5227_probe" {
 		t.Fatalf("expected rfc5227_probe conflict, got hit=%v ev=%+v", hit, ev)
 	}
+
+	// Repeated RFC 5227 probe within cooldown is suppressed.
+	if _, hit := det.Check(msg, t0.Add(1*time.Minute)); hit {
+		t.Fatalf("expected repeat probe suppressed within cooldown")
+	}
+
+	// Actual claim from the same MAC within probe cooldown MUST upgrade and emit.
+	claimAfterProbe := buildARPFrame(false, arpOpReply, probeMAC, "192.168.1.233", zeroMAC, "192.168.1.1")
+	msgClaim, _ := ParseARPFrame(claimAfterProbe)
+	ev, hit = det.Check(msgClaim, t0.Add(2*time.Minute))
+	if !hit || ev.Meta["reason"] != "arp_reply" {
+		t.Fatalf("expected claim to upgrade past probe cooldown, got hit=%v ev=%+v", hit, ev)
+	}
+
+	// Repeated claim within cooldown is suppressed.
+	if _, hit := det.Check(msgClaim, t0.Add(3*time.Minute)); hit {
+		t.Fatalf("expected duplicate claim suppressed within cooldown")
+	}
+
+	// Expired entries are pruned on subsequent checks.
+	if _, hit := det.Check(msgClaim, t0.Add(25*time.Minute)); !hit {
+		t.Fatalf("expected claim after cooldown expiry")
+	}
+	if len(det.lastSeen) != 1 {
+		t.Fatalf("expected expired lastSeen entries pruned to 1, got %d", len(det.lastSeen))
+	}
 }

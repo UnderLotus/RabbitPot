@@ -18,10 +18,11 @@ type Config struct {
 }
 
 type Network struct {
-	Subnet  string `yaml:"subnet"`
-	Gateway string `yaml:"gateway,omitempty"`
-	Parent  string `yaml:"parent"`
-	Pool    string `yaml:"pool,omitempty"`
+	Subnet  string   `yaml:"subnet"`
+	Gateway string   `yaml:"gateway,omitempty"`
+	Parent  string   `yaml:"parent"`
+	Pool    string   `yaml:"pool,omitempty"`
+	Exclude []string `yaml:"exclude,omitempty"`
 }
 
 type Decoy struct {

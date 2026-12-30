@@ -75,10 +75,15 @@ type watchedDecoy struct {
 	mac       string
 }
 
+type cooldownEntry struct {
+	at      time.Time
+	claimed bool
+}
+
 type Detector struct {
 	byIP     map[string]watchedDecoy
 	cooldown time.Duration
-	lastSeen map[string]time.Time
+	lastSeen map[string]cooldownEntry
 }
 
 func NewDetector(decoys []config.Decoy, cooldown time.Duration) *Detector {
@@ -100,7 +105,7 @@ func NewDetector(decoys []config.Decoy, cooldown time.Duration) *Detector {
 	return &Detector{
 		byIP:     byIP,
 		cooldown: cooldown,
-		lastSeen: make(map[string]time.Time),
+		lastSeen: make(map[string]cooldownEntry),
 	}
 }
 
@@ -134,11 +139,16 @@ func (d *Detector) Check(msg Message, now time.Time) (event.Event, bool) {
 		return event.Event{}, false
 	}
 
+	d.pruneExpired(now)
+
+	isClaim := reason != "rfc5227_probe"
 	key := wd.ip + "|" + senderMAC
-	if prev, seen := d.lastSeen[key]; seen && now.Sub(prev) < d.cooldown {
-		return event.Event{}, false
+	if prev, seen := d.lastSeen[key]; seen && now.Sub(prev.at) < d.cooldown {
+		if !isClaim || prev.claimed {
+			return event.Event{}, false
+		}
 	}
-	d.lastSeen[key] = now
+	d.lastSeen[key] = cooldownEntry{at: now, claimed: isClaim}
 
 	return event.Event{
 		TS:        now.UTC(),
@@ -154,4 +164,12 @@ func (d *Detector) Check(msg Message, now time.Time) (event.Event, bool) {
 			"reason":       reason,
 		},
 	}, true
+}
+
+func (d *Detector) pruneExpired(now time.Time) {
+	for k, e := range d.lastSeen {
+		if now.Sub(e.at) >= d.cooldown {
+			delete(d.lastSeen, k)
+		}
+	}
 }

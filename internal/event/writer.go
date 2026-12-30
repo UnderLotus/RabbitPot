@@ -3,6 +3,7 @@ package event
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,8 +11,9 @@ import (
 )
 
 const (
-	DefaultMaxBytes   int64 = 10 * 1024 * 1024
-	DefaultMaxBackups int   = 3
+	DefaultMaxBytes       int64         = 10 * 1024 * 1024
+	DefaultMaxBackups     int           = 3
+	DefaultErrLogInterval time.Duration = 60 * time.Second
 )
 
 type Writer struct {
@@ -19,9 +21,13 @@ type Writer struct {
 	maxBytes   int64
 	maxBackups int
 
-	mu   sync.Mutex
-	file *os.File
-	size int64
+	mu             sync.Mutex
+	file           *os.File
+	size           int64
+	errLog         *log.Logger
+	errLogInterval time.Duration
+	lastErrLog     time.Time
+	suppressedErrs int
 }
 
 func NewWriter(path string, maxBytes int64, maxBackups int) (*Writer, error) {
@@ -35,14 +41,25 @@ func NewWriter(path string, maxBytes int64, maxBackups int) (*Writer, error) {
 		return nil, fmt.Errorf("create log dir: %w", err)
 	}
 	w := &Writer{
-		path:       path,
-		maxBytes:   maxBytes,
-		maxBackups: maxBackups,
+		path:           path,
+		maxBytes:       maxBytes,
+		maxBackups:     maxBackups,
+		errLog:         log.Default(),
+		errLogInterval: DefaultErrLogInterval,
 	}
 	if err := w.openLocked(); err != nil {
 		return nil, err
 	}
 	return w, nil
+}
+
+func (w *Writer) SetErrorLogger(l *log.Logger, interval time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.errLog = l
+	if interval > 0 {
+		w.errLogInterval = interval
+	}
 }
 
 func (w *Writer) Emit(ev Event) error {
@@ -64,20 +81,42 @@ func (w *Writer) Emit(ev Event) error {
 
 	if w.file == nil {
 		if err := w.openLocked(); err != nil {
+			w.reportErrLocked(err)
 			return err
 		}
 	}
 	if w.size+int64(len(line)) > w.maxBytes && w.size > 0 {
 		if err := w.rotateLocked(); err != nil {
+			w.reportErrLocked(err)
 			return err
 		}
 	}
 	n, err := w.file.Write(line)
 	if err != nil {
-		return fmt.Errorf("write event: %w", err)
+		werr := fmt.Errorf("write event: %w", err)
+		w.reportErrLocked(werr)
+		return werr
 	}
 	w.size += int64(n)
 	return nil
+}
+
+func (w *Writer) reportErrLocked(err error) {
+	if w.errLog == nil {
+		return
+	}
+	now := time.Now()
+	if !w.lastErrLog.IsZero() && now.Sub(w.lastErrLog) < w.errLogInterval {
+		w.suppressedErrs++
+		return
+	}
+	if w.suppressedErrs > 0 {
+		w.errLog.Printf("event log error (%s, %d suppressed): %v", w.path, w.suppressedErrs, err)
+		w.suppressedErrs = 0
+	} else {
+		w.errLog.Printf("event log error (%s): %v", w.path, err)
+	}
+	w.lastErrLog = now
 }
 
 func (w *Writer) Close() error {

@@ -140,3 +140,43 @@ func TestResolveConflictsFirstUsesOffsetWithMin3(t *testing.T) {
 		t.Fatalf("expected offset clamped to 3 (192.168.1.14), got %s", cfg2.Decoys[0].IP)
 	}
 }
+
+func TestExcludePersistedAndRespectedInCheckFix(t *testing.T) {
+	out, err := Generate(Options{
+		Subnet:  "192.168.1.0/24",
+		Pool:    "192.168.1.120-192.168.1.126",
+		Exclude: []string{"192.168.1.121, 192.168.1.123-192.168.1.124"},
+		Count:   2,
+		Seed:    9,
+	})
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	if len(out.Config.Network.Exclude) != 2 ||
+		out.Config.Network.Exclude[0] != "192.168.1.121" ||
+		out.Config.Network.Exclude[1] != "192.168.1.123-192.168.1.124" {
+		t.Fatalf("expected normalized excludes persisted in config, got %+v", out.Config.Network.Exclude)
+	}
+
+	// Simulate an excluded IP colliding with a decoy and confirm check --fix avoids all excluded IPs.
+	out.Config.Decoys[0].IP = "192.168.1.121"
+	out.Config.Decoys[1].IP = "192.168.1.120"
+	conflicts := DetectConflicts(out.Config, &scan.Result{})
+	if len(conflicts) != 1 || conflicts[0].Reasons[0] != "ip_excluded" {
+		t.Fatalf("expected 1 ip_excluded conflict, got %+v", conflicts)
+	}
+
+	changes, err := ResolveConflictsWithOffset(out.Config, &scan.Result{}, rand.New(rand.NewSource(3)), 3)
+	if err != nil {
+		t.Fatalf("ResolveConflictsWithOffset failed: %v", err)
+	}
+	if len(changes) != 1 {
+		t.Fatalf("expected 1 change, got %+v", changes)
+	}
+	gotIP := out.Config.Decoys[0].IP
+	for _, forbidden := range []string{"192.168.1.120", "192.168.1.121", "192.168.1.123", "192.168.1.124"} {
+		if gotIP == forbidden {
+			t.Fatalf("replacement IP %s landed on excluded/occupied address", gotIP)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"crypto/tls"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/underlotus/rabbitpot/assets"
 	"github.com/underlotus/rabbitpot/internal/archetype"
 	"github.com/underlotus/rabbitpot/internal/config"
 	"github.com/underlotus/rabbitpot/internal/event"
@@ -301,6 +304,32 @@ func TestHTTPPasswordOmissionAndTLS(t *testing.T) {
 		t.Fatalf("unexpected 404 event: %+v", evs[3])
 	}
 	assertNoSecretLeak(t, evs, secret)
+}
+
+func TestLoginTemplatesOmitPasswordName(t *testing.T) {
+	inputRe := regexp.MustCompile(`(?i)<input\b[^>]*>`)
+	nameRe := regexp.MustCompile(`(?i)\bname\s*=`)
+	typePwdRe := regexp.MustCompile(`(?i)\btype\s*=\s*["']?password["']?`)
+
+	templates := []string{"synology.html", "qnap.html", "camera.html", "linux.html", "router.html", "rpi.html", "androidtv.html"}
+	checked := 0
+	for _, tmpl := range templates {
+		var buf bytes.Buffer
+		if err := assets.Render(&buf, tmpl, assets.PageData{Title: "t", Hostname: "h", Action: "/login"}); err != nil {
+			t.Fatalf("render %s: %v", tmpl, err)
+		}
+		for _, tag := range inputRe.FindAllString(buf.String(), -1) {
+			if typePwdRe.MatchString(tag) {
+				checked++
+				if nameRe.MatchString(tag) {
+					t.Fatalf("template %s password input must omit name attribute: %s", tmpl, tag)
+				}
+			}
+		}
+	}
+	if checked != 6 {
+		t.Fatalf("expected 6 password inputs checked across templates, got %d", checked)
+	}
 }
 
 func TestTLSCertIsBackdatedRSA2048(t *testing.T) {

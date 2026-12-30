@@ -117,11 +117,17 @@ func runInit(args []string) error {
 				return fmt.Errorf("local scan failed: %w", err)
 			}
 			scanRes = res
-			if err := scan.SaveCache(cachePath, subnet, pool, res, now); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not save scan cache: %v\n", err)
+			if res.Incomplete {
+				fmt.Fprintf(os.Stderr, "warning: local scan timed out before probing all targets; skipping 30m scan cache\n")
+				fmt.Printf("Local scan partial (%d occupied IP(s) detected; Synology=%v, QNAP=%v, Windows=%v, Linux=%v)\n\n",
+					len(res.OccupiedIPs), res.Hints.HasSynology, res.Hints.HasQNAP, res.Hints.HasWindows, res.Hints.HasLinux)
+			} else {
+				if err := scan.SaveCache(cachePath, subnet, pool, res, now); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: could not save scan cache: %v\n", err)
+				}
+				fmt.Printf("Local scan completed (cached 30m at %s): %d occupied IP(s) detected (Synology=%v, QNAP=%v, Windows=%v, Linux=%v)\n\n",
+					cachePath, len(res.OccupiedIPs), res.Hints.HasSynology, res.Hints.HasQNAP, res.Hints.HasWindows, res.Hints.HasLinux)
 			}
-			fmt.Printf("Local scan completed (cached 30m at %s): %d occupied IP(s) detected (Synology=%v, QNAP=%v, Windows=%v, Linux=%v)\n\n",
-				cachePath, len(res.OccupiedIPs), res.Hints.HasSynology, res.Hints.HasQNAP, res.Hints.HasWindows, res.Hints.HasLinux)
 		}
 	}
 
@@ -143,7 +149,7 @@ func runInit(args []string) error {
 
 	if dryRun {
 		fmt.Print(gen.FormatSummary(out.Config, out.ExcludedCount))
-		fmt.Printf("\n(dry-run: no files written; re-run with --seed %d without --dry-run to lock this plan)\n", seed)
+		fmt.Printf("\n(dry-run: no config/compose files written; re-run with --seed %d without --dry-run to lock this plan)\n", seed)
 		return nil
 	}
 

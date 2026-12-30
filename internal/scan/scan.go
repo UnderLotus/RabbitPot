@@ -34,6 +34,7 @@ type Result struct {
 	OccupiedIPs  map[string]struct{}
 	OccupiedMACs map[string]struct{}
 	Hints        Hints
+	Incomplete   bool
 }
 
 type Options struct {
@@ -132,9 +133,14 @@ func Scan(ctx context.Context, opts Options) (*Result, error) {
 		}(ip)
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		res.Incomplete = true
+	}
 
 	// Re-read ARP cache once after bounded probes to pick up any newly resolved MACs.
-	if after, err := ReadARPCache(ctx); err == nil {
+	arpCtx, arpCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer arpCancel()
+	if after, err := ReadARPCache(arpCtx); err == nil {
 		for _, n := range after {
 			if n.IP != "" {
 				res.OccupiedIPs[n.IP] = struct{}{}

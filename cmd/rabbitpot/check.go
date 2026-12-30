@@ -76,7 +76,9 @@ func runCheck(args []string) error {
 	if cachePath == "" {
 		cachePath = filepath.Join(outDir, scan.DefaultCacheFile)
 	}
-	if err := scan.SaveCache(cachePath, cfg.Network.Subnet, cfg.Network.Pool, scanRes, time.Now().UTC()); err != nil {
+	if scanRes.Incomplete {
+		fmt.Fprintf(os.Stderr, "warning: live conflict scan timed out before probing all targets; skipping scan cache update\n")
+	} else if err := scan.SaveCache(cachePath, cfg.Network.Subnet, cfg.Network.Pool, scanRes, time.Now().UTC()); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not update scan cache: %v\n", err)
 	}
 

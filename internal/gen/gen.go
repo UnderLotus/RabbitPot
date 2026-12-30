@@ -99,6 +99,8 @@ func Generate(opts Options) (*Output, error) {
 			excluded[gw.String()] = struct{}{}
 		}
 	}
+	var normalizedExcludes []string
+	seenExclude := make(map[string]struct{})
 	for _, ex := range opts.Exclude {
 		for _, item := range strings.Split(ex, ",") {
 			item = strings.TrimSpace(item)
@@ -107,6 +109,10 @@ func Generate(opts Options) (*Output, error) {
 			}
 			if err := addExclusion(excluded, item); err != nil {
 				return nil, err
+			}
+			if _, dup := seenExclude[item]; !dup {
+				seenExclude[item] = struct{}{}
+				normalizedExcludes = append(normalizedExcludes, item)
 			}
 		}
 	}
@@ -169,6 +175,7 @@ func Generate(opts Options) (*Output, error) {
 			Gateway: opts.Gateway,
 			Parent:  parent,
 			Pool:    opts.Pool,
+			Exclude: normalizedExcludes,
 		},
 		Decoys: decoys,
 		Alert: config.AlertConfig{

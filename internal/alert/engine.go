@@ -124,10 +124,16 @@ func (e *Engine) Ingest(ev event.Event, now time.Time) []notify.Message {
 		if reason != "" {
 			body += fmt.Sprintf(" (%s)", reason)
 		}
+		title := "🟥 Conflict | Decoy IP claimed by another MAC"
+		severity := "high"
+		if reason == "rfc5227_probe" {
+			title = "🟨 Conflict Probe | Another MAC probed decoy IP"
+			severity = "medium"
+		}
 		return []notify.Message{{
-			Title:      "🟥 Conflict | Decoy IP claimed by another MAC",
+			Title:      title,
 			Body:       body,
-			Severity:   "high",
+			Severity:   severity,
 			SrcIP:      ev.SrcIP,
 			Decoys:     []string{ev.DecoyID},
 			EventCount: 1,
@@ -406,9 +412,17 @@ type RunOptions struct {
 	Logger       *log.Logger
 }
 
+const (
+	maxPendingPerTarget = 64
+	maxPendingAttempts  = 300
+	maxPendingAge       = 24 * time.Hour
+)
+
 type pendingItem struct {
 	ID          uint64         `json:"id"`
+	Target      string         `json:"target,omitempty"`
 	Msg         notify.Message `json:"msg"`
+	CreatedAt   time.Time      `json:"created_at,omitempty"`
 	Attempts    int            `json:"attempts"`
 	NextAttempt time.Time      `json:"next_attempt"`
 }
@@ -493,19 +507,87 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 	// The main loop exclusively owns tailer, engine, and pending.
 	// The sender goroutine only receives one message at a time and reports its outcome.
-	const maxPending = 64
+	type namedTarget struct {
+		key      string
+		notifier notify.Notifier
+	}
+	var targets []namedTarget
+	if opts.Notifier != nil {
+		rawTargets := []notify.Notifier{opts.Notifier}
+		if multi, ok := opts.Notifier.(*notify.Multi); ok {
+			rawTargets = multi.Targets()
+		}
+		nameCounts := make(map[string]int, len(rawTargets))
+		for _, t := range rawTargets {
+			if t == nil {
+				continue
+			}
+			base := t.Name()
+			if base == "" {
+				base = "default"
+			}
+			nameCounts[base]++
+			key := base
+			if nameCounts[base] > 1 {
+				key = fmt.Sprintf("%s#%d", base, nameCounts[base])
+			}
+			targets = append(targets, namedTarget{key: key, notifier: t})
+		}
+	}
+	targetByKey := make(map[string]notify.Notifier, len(targets))
+	for _, t := range targets {
+		targetByKey[t.key] = t.notifier
+	}
+
 	pendingPath := pendingFilePath(opts.StatePath)
-	pending := loadPending(pendingPath)
+	rawPending := loadPending(pendingPath)
+	nowInit := time.Now().UTC()
 	var nextID uint64 = 1
-	for i := range pending {
-		if pending[i].ID >= nextID {
-			nextID = pending[i].ID + 1
+	for i := range rawPending {
+		if rawPending[i].ID >= nextID {
+			nextID = rawPending[i].ID + 1
 		}
 	}
 
+	var pending []pendingItem
+	pendingDirty := false
+	for _, it := range rawPending {
+		if it.CreatedAt.IsZero() {
+			it.CreatedAt = nowInit
+			pendingDirty = true
+		}
+		if len(targets) == 0 {
+			if it.Target == "" {
+				pending = append(pending, it)
+			} else {
+				pendingDirty = true
+			}
+			continue
+		}
+		if it.Target == "" {
+			// Migrate legacy target-less pending items across all active channels.
+			for _, t := range targets {
+				migrated := it
+				migrated.ID = nextID
+				migrated.Target = t.key
+				nextID++
+				pending = append(pending, migrated)
+			}
+			pendingDirty = true
+			continue
+		}
+		if _, ok := targetByKey[it.Target]; !ok {
+			logger.Printf("dropping persisted alert for unconfigured target=%s", it.Target)
+			pendingDirty = true
+			continue
+		}
+		pending = append(pending, it)
+	}
+
 	type sendJob struct {
-		id  uint64
-		msg notify.Message
+		id     uint64
+		target string
+		msg    notify.Message
 	}
 	type sendResult struct {
 		id uint64
@@ -519,13 +601,13 @@ func Run(ctx context.Context, opts RunOptions) error {
 		defer close(workerDone)
 		for job := range jobCh {
 			ok := true
-			if opts.Notifier != nil {
+			if n := targetByKey[job.target]; n != nil {
 				sendCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				err := opts.Notifier.Send(sendCtx, job.msg)
+				err := n.Send(sendCtx, job.msg)
 				cancel()
 				if err != nil {
 					ok = false
-					logger.Printf("notify error: %v", err)
+					logger.Printf("notify error (%s): %v", job.target, err)
 				}
 			} else {
 				logger.Printf("%s | %s", job.msg.Title, strings.ReplaceAll(job.msg.Body, "\n", " | "))
@@ -535,44 +617,104 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}()
 
 	inFlight := false
-	pendingDirty := false
+	lastTarget := ""
 
-	enqueue := func(msg notify.Message) {
-		if len(pending) >= maxPending {
-			pending = pending[1:]
-			logger.Printf("pending queue full (cap=%d); dropped oldest unsent alert", maxPending)
+	enqueueForTarget := func(targetKey string, msg notify.Message, now time.Time) {
+		count := 0
+		oldestIdx := -1
+		for i := range pending {
+			if pending[i].Target == targetKey {
+				if oldestIdx == -1 {
+					oldestIdx = i
+				}
+				count++
+			}
+		}
+		if count >= maxPendingPerTarget && oldestIdx >= 0 {
+			pending = append(pending[:oldestIdx], pending[oldestIdx+1:]...)
+			logger.Printf("pending queue full for target=%s (cap=%d); dropped oldest unsent alert", targetKey, maxPendingPerTarget)
 		}
 		pending = append(pending, pendingItem{
-			ID:  nextID,
-			Msg: msg,
+			ID:        nextID,
+			Target:    targetKey,
+			Msg:       msg,
+			CreatedAt: now,
 		})
 		nextID++
 		pendingDirty = true
+	}
+
+	enqueue := func(msg notify.Message, now time.Time) {
+		if len(targets) == 0 {
+			enqueueForTarget("", msg, now)
+			return
+		}
+		for _, t := range targets {
+			enqueueForTarget(t.key, msg, now)
+		}
 	}
 
 	dispatchNext := func(now time.Time) {
 		if inFlight || len(pending) == 0 {
 			return
 		}
-		head := pending[0]
-		if !head.NextAttempt.IsZero() && now.Before(head.NextAttempt) {
+		bestIdx := -1
+		for i := range pending {
+			it := pending[i]
+			if !it.NextAttempt.IsZero() && now.Before(it.NextAttempt) {
+				continue
+			}
+			if bestIdx == -1 {
+				bestIdx = i
+				continue
+			}
+			best := pending[bestIdx]
+			if it.Attempts != best.Attempts {
+				if it.Attempts < best.Attempts {
+					bestIdx = i
+				}
+				continue
+			}
+			if best.Target == lastTarget && it.Target != lastTarget {
+				bestIdx = i
+			}
+		}
+		if bestIdx == -1 {
 			return
 		}
-		jobCh <- sendJob{id: head.ID, msg: head.Msg}
+		chosen := pending[bestIdx]
+		lastTarget = chosen.Target
+		jobCh <- sendJob{id: chosen.ID, target: chosen.Target, msg: chosen.Msg}
 		inFlight = true
 	}
 
 	handleResult := func(res sendResult) {
 		inFlight = false
-		if len(pending) > 0 && pending[0].ID == res.id {
+		idx := -1
+		for i := range pending {
+			if pending[i].ID == res.id {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
 			if res.ok {
-				pending = pending[1:]
+				pending = append(pending[:idx], pending[idx+1:]...)
 			} else {
-				pending[0].Attempts++
-				wait := retryBackoff(pending[0].Attempts)
-				pending[0].NextAttempt = time.Now().UTC().Add(wait)
-				logger.Printf("alert queued for retry (attempt=%d next_in=%s pending=%d)",
-					pending[0].Attempts, wait, len(pending))
+				now := time.Now().UTC()
+				pending[idx].Attempts++
+				expired := pending[idx].Attempts >= maxPendingAttempts ||
+					(!pending[idx].CreatedAt.IsZero() && now.Sub(pending[idx].CreatedAt) >= maxPendingAge)
+				if expired {
+					logger.Printf("dropping alert for target=%s after %d attempts (age=%s)",
+						pending[idx].Target, pending[idx].Attempts, now.Sub(pending[idx].CreatedAt).Round(time.Second))
+					pending = append(pending[:idx], pending[idx+1:]...)
+				} else {
+					wait := retryBackoff(pending[idx].Attempts)
+					pending[idx].NextAttempt = now.Add(wait)
+					logger.Printf("alert queued for retry (target=%s attempt=%d next_in=%s pending=%d)",
+						pending[idx].Target, pending[idx].Attempts, wait, len(pending))
+				}
 			}
 			pendingDirty = true
 		}
@@ -606,7 +748,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 		msgs = append(msgs, engine.Flush(now)...)
 		for _, msg := range msgs {
-			enqueue(msg)
+			enqueue(msg, now)
 		}
 		if pendingDirty {
 			if err := savePending(pendingPath, pending); err != nil {
